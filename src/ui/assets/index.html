@@ -21,6 +21,11 @@
                     <line x1="5" y1="12" x2="19" y2="12"></line>
                 </svg>
             </button>
+            <button id="btn-mverse-notes" title="Note M-VERSE">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-cloud">
+                    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                </svg>
+            </button>
         </div>
         <div id="header-actions">
             <!-- Tìm kiếm tab (Ctrl + /) -->
@@ -122,6 +127,10 @@
             </div>
         </div>
 
+        <div id="mverse-bar" class="mverse-bar hidden" role="status">
+            <span id="mverse-bar-text"></span>
+            <button id="btn-mverse-reload" class="btn-text">Tải lại</button>
+        </div>
         <div id="editor" contenteditable="true" spellcheck="false" data-placeholder="Viết ghi chú... (gõ / để mở menu lệnh, gõ [] tạo To-Do, gõ - tạo gạch đầu dòng, Ctrl+J gọi AI)"></div>
         
         <!-- Image Resizer Overlay -->
@@ -376,6 +385,26 @@
                 <input type="text" id="tab-search-input" placeholder="Tìm tên tab... (Ctrl + /)">
             </div>
             <div id="tab-search-results" class="search-results-list"></div>
+        </div>
+    </div>
+
+    <!-- Danh sách note M-VERSE (B3.3) -->
+    <div id="mverse-notes-modal" class="modal-overlay hidden">
+        <div class="modal-card search-card">
+            <div class="modal-header">
+                <h3>Note M-VERSE</h3>
+                <button id="btn-close-mverse-notes" class="icon-btn-close" title="Đóng">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x">
+                        <path d="M18 6 6 18"/>
+                        <path d="m6 6 12 12"/>
+                    </svg>
+                </button>
+            </div>
+            <p id="mverse-notes-status" class="helper-text" role="status"></p>
+            <div id="mverse-notes-list" class="search-results-list"></div>
+            <div class="modal-actions">
+                <button id="btn-mverse-create" class="btn-accent">Tạo note M-VERSE</button>
+            </div>
         </div>
     </div>
 

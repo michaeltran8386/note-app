@@ -95,4 +95,53 @@ ApiResult ParseResponse(int status, const std::string& body) {
     return r;
 }
 
+bool IsNoteId(const std::string& id) {
+    if (id.size() != 36) return false;
+    for (size_t i = 0; i < id.size(); ++i) {
+        char c = id[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string NoteIdFromTab(const std::string& tab_id) {
+    if (tab_id.rfind("mv_", 0) != 0) return "";
+    std::string id = tab_id.substr(3);
+    return IsNoteId(id) ? id : "";
+}
+
+static bool Str(const nlohmann::json& j, const char* key, std::string& out) {
+    if (!j.contains(key) || !j[key].is_string()) return false;
+    out = j[key].get<std::string>();
+    return true;
+}
+
+std::vector<NoteSummary> ParseNoteList(const nlohmann::json& data) {
+    std::vector<NoteSummary> out;
+    if (!data.is_object() || !data.contains("items") || !data["items"].is_array()) return out;
+    for (const auto& item : data["items"]) {
+        NoteSummary s;
+        if (!item.is_object() || !Str(item, "id", s.id) || !IsNoteId(s.id) || !Str(item, "title", s.title)) continue;
+        Str(item, "updated_at", s.updated_at);
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+bool ParseNote(const nlohmann::json& data, Note& out) {
+    Note n;
+    if (!data.is_object() || !Str(data, "id", n.id) || !IsNoteId(n.id) || !Str(data, "title", n.title) ||
+        !Str(data, "content", n.content) || !data.contains("version") || !data["version"].is_number_integer()) {
+        return false;
+    }
+    n.version = data["version"].get<int64_t>();
+    if (n.version < 1) return false;
+    out = std::move(n);
+    return true;
+}
+
 }  // namespace mverse

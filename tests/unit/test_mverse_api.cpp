@@ -57,10 +57,51 @@ void test_parse_response() {
     ASSERT_STR_EQ(ParseResponse(200, R"({"code":"OK","data":null})").error_code.c_str(), "BAD_RESPONSE");
 }
 
+void test_note_ids() {
+    const std::string id = "9b2a02a6-6a45-4331-bece-dcd8ab5aed11";
+    ASSERT_TRUE(IsNoteId(id));
+    ASSERT_FALSE(IsNoteId("9B2A02A6-6A45-4331-BECE-DCD8AB5AED11"));
+    ASSERT_FALSE(IsNoteId("../settings"));
+    ASSERT_FALSE(IsNoteId("9b2a02a6-6a45-4331-bece-dcd8ab5aed1"));
+    ASSERT_FALSE(IsNoteId("9b2a02a6-6a45-4331-bece-dcd8ab5aed11?x"));
+    ASSERT_FALSE(IsNoteId("9b2a02a6x6a45-4331-bece-dcd8ab5aed11"));
+    ASSERT_STR_EQ(TabIdForNote(id).c_str(), ("mv_" + id).c_str());
+    ASSERT_STR_EQ(NoteIdFromTab("mv_" + id).c_str(), id.c_str());
+    ASSERT_STR_EQ(NoteIdFromTab("tab_" + id).c_str(), "");
+    ASSERT_STR_EQ(NoteIdFromTab("mv_abc").c_str(), "");
+}
+
+void test_parse_notes() {
+    auto list = ParseNoteList(nlohmann::json::parse(R"({"items":[
+        {"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"Việc","updated_at":"2026-11-17T01:00:00Z"},
+        {"id":"../x","title":"xấu"},
+        {"id":"0b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":5},
+        "rác"
+    ],"has_more":false})"));
+    ASSERT_EQ(static_cast<int>(list.size()), 1);
+    ASSERT_STR_EQ(list[0].title.c_str(), "Việc");
+    ASSERT_STR_EQ(list[0].updated_at.c_str(), "2026-11-17T01:00:00Z");
+    ASSERT_EQ(static_cast<int>(ParseNoteList(nlohmann::json::array()).size()), 0);
+
+    Note n;
+    ASSERT_TRUE(ParseNote(nlohmann::json::parse(
+        R"({"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"T","content":"a\n- [ ] b","version":3})"), n));
+    ASSERT_STR_EQ(n.content.c_str(), "a\n- [ ] b");
+    ASSERT_EQ(static_cast<int>(n.version), 3);
+    ASSERT_FALSE(ParseNote(nlohmann::json::parse(
+        R"({"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"T","version":3})"), n));  // thiếu content
+    ASSERT_FALSE(ParseNote(nlohmann::json::parse(
+        R"({"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"T","content":"","version":"3"})"), n));
+    ASSERT_FALSE(ParseNote(nlohmann::json::parse(
+        R"({"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"T","content":"","version":0})"), n));
+}
+
 int main() {
     std::cout << "Running M-VERSE API Tests..." << std::endl;
     test_base_url();
     test_token_format();
     test_parse_response();
+    test_note_ids();
+    test_parse_notes();
     return test_framework_report();
 }

@@ -19,6 +19,8 @@
 #include <sstream>
 #include <iomanip>
 #include <thread>
+#include <functional>
+#include <map>
 
 namespace fs = std::filesystem;
 
@@ -166,6 +168,7 @@ static std::string ResolveRedirectUrl(const std::string& short_url) {
 #define TIMER_REMINDER_ID 1001
 #define WM_TRAY_NOTIFICATION (WM_APP + 101)
 #define WM_POST_WEBVIEW_MESSAGE (WM_APP + 102)
+#define WM_RUN_ON_UI (WM_APP + 103)
 
 static AppConfig g_config;
 static WebViewHost g_webview;
@@ -206,28 +209,103 @@ static void PostMverseStatus(bool configured, bool connected, const std::string&
         {"configured", configured}, {"connected", connected}, {"url", url}, {"error_code", error_code}}));
 }
 
+// Thread nền gọi API xong thì chạy phần cập nhật g_config/WebView trên UI thread.
+static void RunOnUi(std::function<void()> fn) {
+    auto* p = new std::function<void()>(std::move(fn));
+    if (!g_hwnd || !PostMessage(g_hwnd, WM_RUN_ON_UI, 0, (LPARAM)p)) delete p;
+}
+
+static bool IsMverseTab(const std::string& tab_id) { return tab_id.rfind("mv_", 0) == 0; }
+
+// Chỉ dùng trên UI thread. Phiên bản note M-VERSE đang mở (dùng cho PATCH ở B3.4); không lưu ra đĩa.
+static std::map<std::string, int64_t> g_mverse_versions;
+// Tăng mỗi lần gửi init_state: phản hồi API về muộn cho tab cũ thì bỏ.
+static uint64_t g_view_seq = 0;
+
+static nlohmann::json TabsJson() {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& tab : g_config.tabs) arr.push_back({{"id", tab.first}, {"title", tab.second}});
+    return arr;
+}
+
+// Note M-VERSE: nội dung chỉ lấy từ API, không đọc/ghi notes/ (B3 D2). Tải lỗi → load_error, UI chỉ đọc (D8).
+static void SendMverseInitState(nlohmann::json payload) {
+    const std::string tab_id = g_config.active_tab_id;
+    const std::string note_id = mverse::NoteIdFromTab(tab_id);
+    payload["source"] = "mverse";
+    payload["content_html"] = "";
+    payload["loading"] = !note_id.empty();
+    if (note_id.empty()) payload["load_error"] = "INVALID_TAB_ID";
+    g_webview.PostWebMessage(IPCBridge::Serialize("init_state", payload));
+    if (note_id.empty()) return;
+
+    const uint64_t seq = g_view_seq;
+    std::thread([payload, tab_id, note_id, seq]() mutable {
+        MverseConn conn;
+        mverse::Note note;
+        std::string err;
+        if (!LoadMverseConn(conn)) {
+            err = "NOT_CONFIGURED";
+        } else {
+            auto r = mverse::Request(conn.base, conn.token, "GET", "/api/notes/" + note_id);
+            if (!r.ok) err = r.error_code;
+            else if (!mverse::ParseNote(r.data, note) || note.id != note_id) err = "BAD_RESPONSE";
+        }
+        RunOnUi([payload, tab_id, note_id, seq, note, err]() mutable {
+            if (seq != g_view_seq) return;
+            payload["loading"] = false;
+            if (!err.empty()) {
+                payload["load_error"] = err;
+            } else {
+                g_mverse_versions[note_id] = note.version;
+                for (auto& tab : g_config.tabs) {
+                    if (tab.first == tab_id && tab.second != note.title) {
+                        tab.second = note.title;  // tiêu đề theo máy chủ
+                        StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+                    }
+                }
+                payload["tabs"] = TabsJson();
+                payload["content_html"] = MarkdownEngine::ParseToHtml(note.content);
+                payload["version"] = note.version;
+            }
+            g_webview.PostWebMessage(IPCBridge::Serialize("init_state", payload));
+        });
+    }).detach();
+}
+
 void SendInitState() {
+    ++g_view_seq;
+    nlohmann::json payload;
+    payload["tabs"] = TabsJson();
+    payload["active_tab_id"] = g_config.active_tab_id;
+    payload["always_on_top"] = g_config.always_on_top;
+    if (IsMverseTab(g_config.active_tab_id)) {
+        SendMverseInitState(payload);
+        return;
+    }
+
     std::string md =StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", g_config.active_tab_id);
     std::string html = MarkdownEngine::ParseToHtml(md);
 
     // Đồng bộ lại danh sách nhắc hẹn từ Markdown vào bộ nhớ
     ReminderManager::Instance().SyncNoteReminders(g_config.active_tab_id, md);
 
-    nlohmann::json payload;
-    nlohmann::json tabs_arr = nlohmann::json::array();
-    for (const auto& tab : g_config.tabs) {
-        tabs_arr.push_back({
-            {"id", tab.first},
-            {"title", tab.second}
-        });
-    }
-    payload["tabs"] = tabs_arr;
-    payload["active_tab_id"] = g_config.active_tab_id;
     payload["content_html"] = html;
-    payload["always_on_top"] = g_config.always_on_top;
 
     std::string msg = IPCBridge::Serialize("init_state", payload);
     g_webview.PostWebMessage(msg);
+}
+
+// Mở (hoặc thêm) tab cho note M-VERSE rồi tải nội dung.
+static void OpenMverseTab(const std::string& note_id, const std::string& title) {
+    const std::string tab_id = mverse::TabIdForNote(note_id);
+    bool exists = false;
+    for (const auto& tab : g_config.tabs) exists = exists || tab.first == tab_id;
+    // Tiêu đề tạm (được thay bằng tiêu đề máy chủ khi tải xong); không cắt chuỗi UTF-8 giữa ký tự.
+    if (!exists) g_config.tabs.push_back({tab_id, title.empty() || title.size() > 800 ? "Note M-VERSE" : title});
+    g_config.active_tab_id = tab_id;
+    StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+    SendInitState();
 }
 
 void HandleWebMessage(const std::string& raw_json) {
@@ -250,6 +328,12 @@ void HandleWebMessage(const std::string& raw_json) {
         SendInitState();
     } else if (msg.action == Actions::SAVE_NOTE || msg.action == "save_note") {
         std::string tab_id = msg.payload.value("tab_id", g_config.active_tab_id);
+        if (IsMverseTab(tab_id)) {
+            // B3.3 chỉ đọc; lưu qua API ở B3.4. Không bao giờ ghi note M-VERSE xuống notes/ (D2).
+            g_webview.PostWebMessage(IPCBridge::Serialize("save_result",
+                {{"tab_id", tab_id}, {"ok", false}, {"error_code", "MVERSE_READ_ONLY"}}));
+            return;
+        }
         std::string html = msg.payload.value("html", "");
         
         std::string md = "";
@@ -276,7 +360,7 @@ void HandleWebMessage(const std::string& raw_json) {
     } else if (msg.action == Actions::CREATE_TAB || msg.action == "create_tab") {
         std::string id = msg.payload.value("id", "");
         std::string title = msg.payload.value("title", "Ghi chú mới");
-        if (!id.empty()) {
+        if (!id.empty() && !IsMverseTab(id)) {  // tab M-VERSE chỉ do native tạo (mverse_open/mverse_create)
             g_config.tabs.push_back({id, title});
             g_config.active_tab_id = id;
             StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", id, "");
@@ -285,7 +369,7 @@ void HandleWebMessage(const std::string& raw_json) {
     } else if (msg.action == Actions::RENAME_TAB || msg.action == "rename_tab") {
         std::string id = msg.payload.value("tab_id", "");
         std::string title = msg.payload.value("title", "");
-        if (!id.empty() && !title.empty()) {
+        if (!id.empty() && !title.empty() && !IsMverseTab(id)) {  // đổi tên note M-VERSE qua PATCH ở B3.4
             for (auto& tab : g_config.tabs) {
                 if (tab.first == id) {
                     tab.second = title;
@@ -297,8 +381,13 @@ void HandleWebMessage(const std::string& raw_json) {
     } else if (msg.action == Actions::DELETE_TAB || msg.action == "delete_tab") {
         std::string id = msg.payload.value("tab_id", "");
         if (!id.empty()) {
-            StorageManager::DeleteNote(g_base_dir + "/notes", id);
-            ReminderManager::Instance().RemoveNoteReminders(id);
+            if (IsMverseTab(id)) {
+                // Chỉ đóng tab; note vẫn còn trên M-VERSE (xóa thuộc B5).
+                g_mverse_versions.erase(mverse::NoteIdFromTab(id));
+            } else {
+                StorageManager::DeleteNote(g_base_dir + "/notes", id);
+                ReminderManager::Instance().RemoveNoteReminders(id);
+            }
 
             auto it = std::remove_if(g_config.tabs.begin(), g_config.tabs.end(),
                                      [&](const std::pair<std::string, std::string>& t) { return t.first == id; });
@@ -312,7 +401,8 @@ void HandleWebMessage(const std::string& raw_json) {
         std::string title = msg.payload.value("title", "Ghi chú chia sẻ");
         if (title.empty()) title = "Ghi chú chia sẻ";
 
-        if (mode == "new_tab") {
+        // Đang ở tab M-VERSE thì luôn nhập vào tab local mới, không ghi notes/mv_*.md.
+        if (mode == "new_tab" || IsMverseTab(g_config.active_tab_id)) {
             static uint32_t s_import_seq = 0;
             auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             std::string new_id = "tab_" + std::to_string(now_ms) + "_" + std::to_string(++s_import_seq);
@@ -391,6 +481,41 @@ void HandleWebMessage(const std::string& raw_json) {
                 PostMverseStatus(saved, saved, url, saved ? "" : "SAVE_FAILED");
             }).detach();
         }
+    } else if (msg.action == "mverse_list") {
+        std::thread([]() {
+            MverseConn conn;
+            nlohmann::json reply = {{"ok", false}, {"error_code", "NOT_CONFIGURED"}, {"items", nlohmann::json::array()}};
+            if (LoadMverseConn(conn)) {
+                auto r = mverse::Request(conn.base, conn.token, "GET", "/api/notes?limit=100");
+                reply["ok"] = r.ok;
+                reply["error_code"] = r.error_code;
+                for (const auto& n : mverse::ParseNoteList(r.data)) {
+                    reply["items"].push_back({{"id", n.id}, {"title", n.title}, {"updated_at", n.updated_at}});
+                }
+            }
+            PostWebMessageSafe(IPCBridge::Serialize("mverse_list_result", reply));
+        }).detach();
+    } else if (msg.action == "mverse_open") {
+        std::string note_id = msg.payload.value("note_id", "");
+        std::string title = msg.payload.value("title", "");
+        if (mverse::IsNoteId(note_id)) OpenMverseTab(note_id, title);
+    } else if (msg.action == "mverse_create") {
+        std::thread([]() {
+            MverseConn conn;
+            if (!LoadMverseConn(conn)) {
+                PostWebMessageSafe(IPCBridge::Serialize("mverse_error", {{"op", "create"}, {"error_code", "NOT_CONFIGURED"}}));
+                return;
+            }
+            nlohmann::json body = {{"title", "Ghi chú M-VERSE"}, {"content", ""}};
+            auto r = mverse::Request(conn.base, conn.token, "POST", "/api/notes", body.dump());
+            mverse::Note note;
+            if (!r.ok || !mverse::ParseNote(r.data, note)) {
+                PostWebMessageSafe(IPCBridge::Serialize("mverse_error",
+                    {{"op", "create"}, {"error_code", r.ok ? "BAD_RESPONSE" : r.error_code}}));
+                return;
+            }
+            RunOnUi([note]() { OpenMverseTab(note.id, note.title); });
+        }).detach();
     } else if (msg.action == "mverse_disconnect") {
         bool removed = secret_store::Remove(secret_store::DefaultPath());
         PostMverseStatus(!removed, false, "", removed ? "" : "REMOVE_FAILED");
@@ -449,7 +574,8 @@ void HandleWebMessage(const std::string& raw_json) {
         int64_t timestamp = msg.payload.value("target_timestamp", 0LL);
         std::string display_time = msg.payload.value("display_time", "");
 
-        if (!item_id.empty() && timestamp > 0) {
+        // Note M-VERSE không có reminder native (B3 D9; reminder thuộc C3).
+        if (!item_id.empty() && timestamp > 0 && !IsMverseTab(note_id)) {
             ReminderManager::Instance().AddOrUpdateReminder(note_id, item_id, text, timestamp, display_time);
         }
     } else if (msg.action == Actions::CANCEL_REMINDER || msg.action == "cancel_reminder") {
@@ -513,6 +639,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (pStr) {
                 g_webview.PostWebMessage(*pStr);
                 delete pStr;
+            }
+            return 0;
+        }
+        case WM_RUN_ON_UI: {
+            auto* fn = reinterpret_cast<std::function<void()>*>(lParam);
+            if (fn) {
+                (*fn)();
+                delete fn;
             }
             return 0;
         }

@@ -106,6 +106,52 @@ try {
         const toast=document.getElementById('toast');
         window.__onMacIPCMessage({action:'save_result',payload:{tab_id:'tab_x',ok:false,error_code:'WRITE_FAILED'}});
         assert(!toast.classList.contains('hidden')&&toast.textContent.includes('Chưa lưu'),'save error toast');`);
+    // B3.3: tab M-VERSE chỉ xem, không bao giờ gửi save_note; danh sách hiện tiêu đề dạng chữ.
+    const mvId = '9b2a02a6-6a45-4331-bece-dcd8ab5aed11';
+    const localState = `{action:'init_state',payload:{tabs:[{id:'tab_a',title:'A'}],active_tab_id:'tab_a',content_html:'<p>local</p>'}}`;
+    await test('M-VERSE tab is read-only and never sends save_note', `
+        const deliver=m=>window.__onMacIPCMessage(m);
+        deliver({action:'init_state',payload:{tabs:[{id:'tab_a',title:'A'},{id:'mv_${mvId}',title:'Việc'}],active_tab_id:'mv_${mvId}',source:'mverse',content_html:'<p>từ máy chủ</p><table class="note-table"><tbody><tr><td>ô</td></tr></tbody></table>',version:2,loading:false}});
+        assert(ed.contentEditable==='false','editor editable');
+        assert(!ed.querySelector('[contenteditable="true"]'),'nested editable');
+        assert(!document.getElementById('mverse-bar').classList.contains('hidden'),'bar hidden');
+        assert(document.querySelector('.tab-item.active').classList.contains('tab-mverse'),'tab marker');
+        testIPC.length=0;
+        ed.dispatchEvent(new InputEvent('input',{bubbles:true}));
+        ed.dispatchEvent(new Event('compositionend',{bubbles:true}));
+        await new Promise(r=>setTimeout(r,450));
+        document.querySelector('.tab-item[data-id="tab_a"]').click();
+        assert(!testIPC.some(m=>m.action==='save_note'),'save_note sent: '+JSON.stringify(testIPC));
+        assert(testIPC.some(m=>m.action==='switch_tab'&&m.payload.tab_id==='tab_a'),'switch_tab');
+        deliver(${localState});
+        assert(ed.contentEditable==='true'&&document.getElementById('mverse-bar').classList.contains('hidden'),'local editable again');`);
+    await test('M-VERSE load error keeps note read-only with visible error', `
+        window.__onMacIPCMessage({action:'init_state',payload:{tabs:[{id:'mv_${mvId}',title:'Việc'}],active_tab_id:'mv_${mvId}',source:'mverse',content_html:'',loading:false,load_error:'NETWORK_ERROR'}});
+        const bar=document.getElementById('mverse-bar');
+        assert(ed.contentEditable==='false','editable after load error');
+        assert(bar.classList.contains('error')&&bar.textContent.includes('Không kết nối'),'error bar: '+bar.textContent);
+        const ev=new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true});
+        ev.clipboardData.setData('text/plain','dán');
+        ed.dispatchEvent(ev);
+        assert(ev.defaultPrevented,'paste allowed in M-VERSE tab');
+        window.__onMacIPCMessage(${localState});`);
+    await test('M-VERSE list shows titles as text and opens a tab', `
+        testIPC.length=0;
+        document.getElementById('btn-mverse-notes').click();
+        assert(!document.getElementById('mverse-notes-modal').classList.contains('hidden'),'modal hidden');
+        assert(testIPC.some(m=>m.action==='mverse_list'),'mverse_list not sent');
+        window.__onMacIPCMessage({action:'mverse_list_result',payload:{ok:true,error_code:'',items:[{id:'${mvId}',title:'<img src=x onerror=alert(1)>',updated_at:'2026-11-17T01:00:00Z'}]}});
+        const row=document.querySelector('#mverse-notes-list .search-result-item');
+        assert(row&&!row.querySelector('img')&&row.textContent.includes('<img'),'title not text');
+        row.click();
+        const open=testIPC.find(m=>m.action==='mverse_open');
+        assert(open&&open.payload.note_id==='${mvId}','mverse_open: '+JSON.stringify(testIPC));
+        assert(!testIPC.some(m=>m.action==='save_note'&&m.payload.tab_id.startsWith('mv_')),'saved mv tab');
+        assert(document.getElementById('mverse-notes-modal').classList.contains('hidden'),'modal still open');
+        assert(ed.contentEditable==='false','editable while loading');
+        window.__onMacIPCMessage({action:'mverse_list_result',payload:{ok:false,error_code:'NOT_CONFIGURED',items:[]}});
+        assert(document.getElementById('mverse-notes-status').textContent.includes('Chưa kết nối'),'not configured text');
+        window.__onMacIPCMessage(${localState});`);
     let html = await readFile(join(root, 'index.html'), 'utf8');
     const override = process.argv.find(arg=>arg.startsWith('--editor-script='));
     const app = await readFile(override ? override.slice(16) : join(root, 'editor.js'), 'utf8');

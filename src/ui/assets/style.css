@@ -2262,3 +2262,56 @@ table.note-table td:focus {
     line-height: 1.4;
 }
 
+
+/* ===== Note M-VERSE (B3.3) ===== */
+#btn-mverse-notes {
+    background: transparent;
+    border: none;
+    color: var(--text-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    margin-left: 2px;
+}
+
+#btn-mverse-notes:hover {
+    color: var(--text-main);
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.tab-item.tab-mverse .tab-title::before {
+    content: "☁ ";
+    color: var(--accent);
+}
+
+.mverse-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 8px;
+    padding: 6px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    color: var(--text-main);
+    font-size: 12px;
+}
+
+.mverse-bar.hidden {
+    display: none;
+}
+
+.mverse-bar.error {
+    border-color: var(--danger);
+}
+
+.search-result-item .mverse-note-time {
+    font-size: 10.5px;
+    color: var(--text-subtle);
+    flex-shrink: 0;
+}
