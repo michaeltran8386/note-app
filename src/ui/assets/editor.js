@@ -9,7 +9,8 @@
     const editorContainer = document.getElementById("editor-container");
     const editor = document.getElementById("editor");
     window.addEventListener("contextmenu", (e) => {
-        if (e.target.closest("table, #table-context-menu")) return;
+        // Ô nhập (token, API key, URL…) cần menu chuột phải để dán.
+        if (e.target.closest("table, #table-context-menu, input, textarea")) return;
         e.preventDefault();
     });
 
@@ -167,6 +168,8 @@
                 insertImage(fullUrl);
             }
             triggerSave();
+        } else if (action === "mverse_status") {
+            updateMverseStatus(payload);
         } else if (action === "save_result") {
             if (!payload.ok) {
                 showToast("⚠ Chưa lưu được ghi chú vào ổ đĩa! Hãy sao chép nội dung để tránh mất.", 8000);
@@ -2203,6 +2206,52 @@
     function closeSettingsModal() {
         settingsModal.classList.add("hidden");
     }
+
+    // ===== Kết nối M-VERSE (B3.2): token chỉ đi xuống native một lần, native không gửi lại =====
+    const mverseUrlInput = document.getElementById("mverse-url-input");
+    const mverseTokenInput = document.getElementById("mverse-token-input");
+    const mverseStatus = document.getElementById("mverse-status");
+    const btnMverseConnect = document.getElementById("btn-mverse-connect");
+    const btnMverseDisconnect = document.getElementById("btn-mverse-disconnect");
+    const MVERSE_ERRORS = {
+        INVALID_URL: "Địa chỉ không hợp lệ (máy khác phải dùng https).",
+        INVALID_TOKEN: "Token không đúng định dạng mvt_….",
+        NETWORK_ERROR: "Không kết nối được máy chủ M-VERSE.",
+        SERVER_UNAVAILABLE: "Máy chủ M-VERSE đang không phản hồi.",
+        UNAUTHENTICATED: "Token sai hoặc đã bị thu hồi.",
+        RATE_LIMITED: "Xác thực sai quá nhiều lần, hãy thử lại sau ít phút.",
+        TOKEN_SCOPE_FORBIDDEN: "Token không có quyền dùng Note API.",
+        SAVE_FAILED: "Không lưu được thông tin kết nối trên máy này.",
+        REMOVE_FAILED: "Không xóa được thông tin kết nối.",
+        BAD_RESPONSE: "Máy chủ trả về dữ liệu không đúng (sai địa chỉ?).",
+    };
+
+    function updateMverseStatus(p) {
+        if (!mverseStatus) return;
+        btnMverseConnect.disabled = false;
+        if (p.url) mverseUrlInput.value = p.url;
+        if (p.connected) mverseTokenInput.value = "";
+        const err = p.error_code ? (MVERSE_ERRORS[p.error_code] || ("Lỗi: " + p.error_code)) : "";
+        let text;
+        if (p.connected) text = "✓ Đã kết nối M-VERSE.";
+        else if (p.configured) text = "Đã lưu kết nối nhưng chưa dùng được. " + err;
+        else text = err ? err : "Chưa kết nối M-VERSE.";
+        mverseStatus.textContent = text;
+    }
+
+    btnMverseConnect?.addEventListener("click", () => {
+        btnMverseConnect.disabled = true;
+        mverseStatus.textContent = "Đang kiểm tra kết nối…";
+        sendIPC("mverse_connect", { url: mverseUrlInput.value.trim(), token: mverseTokenInput.value.trim() });
+    });
+    btnMverseDisconnect?.addEventListener("click", () => {
+        if (!confirm("Ngắt kết nối và xóa token M-VERSE khỏi máy này?")) return;
+        sendIPC("mverse_disconnect", {});
+    });
+    document.querySelector('.settings-tab-btn[data-tab="mverse"]')?.addEventListener("click", () => {
+        mverseStatus.textContent = "Đang kiểm tra kết nối…";
+        sendIPC("mverse_get_status", {});
+    });
 
     btnSettings.addEventListener("click", openSettingsModal);
     btnCloseSettings.addEventListener("click", closeSettingsModal);

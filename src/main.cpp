@@ -13,6 +13,8 @@
 #include "platform/webview_host.h"
 #include "platform/ipc_message.h"
 #include "platform/notification_service.h"
+#include "platform/mverse_http.h"
+#include "platform/secret_store.h"
 #include <winhttp.h>
 #include <sstream>
 #include <iomanip>
@@ -178,8 +180,34 @@ void PostWebMessageSafe(const std::string& serialized_msg) {
     }
 }
 
+// ===== Kết nối M-VERSE (B3.2) =====
+// URL + token chỉ nằm ở native, mã hóa DPAPI ngoài g_base_dir; không bao giờ gửi token ngược lên WebView.
+struct MverseConn {
+    mverse::BaseUrl base;
+    std::string url;
+    std::string token;
+};
+
+static bool LoadMverseConn(MverseConn& out) {
+    std::string raw;
+    if (!secret_store::Load(secret_store::DefaultPath(), raw)) return false;
+    nlohmann::json j = nlohmann::json::parse(raw, nullptr, false);
+    SecureZeroMemory(raw.data(), raw.size());
+    if (!j.is_object() || !j.contains("url") || !j["url"].is_string() || !j.contains("token") || !j["token"].is_string()) {
+        return false;
+    }
+    out.url = j["url"].get<std::string>();
+    out.token = j["token"].get<std::string>();
+    return mverse::ParseBaseUrl(out.url, out.base) && mverse::IsValidToken(out.token);
+}
+
+static void PostMverseStatus(bool configured, bool connected, const std::string& url, const std::string& error_code) {
+    PostWebMessageSafe(IPCBridge::Serialize("mverse_status", {
+        {"configured", configured}, {"connected", connected}, {"url", url}, {"error_code", error_code}}));
+}
+
 void SendInitState() {
-    std::string md = StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", g_config.active_tab_id);
+    std::string md =StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", g_config.active_tab_id);
     std::string html = MarkdownEngine::ParseToHtml(md);
 
     // Đồng bộ lại danh sách nhắc hẹn từ Markdown vào bộ nhớ
@@ -324,6 +352,48 @@ void HandleWebMessage(const std::string& raw_json) {
             reply["req_id"] = req_id;
             PostWebMessageSafe(IPCBridge::Serialize("resolve_url_result", reply));
         }).detach();
+    } else if (msg.action == "mverse_get_status") {
+        std::thread([]() {
+            MverseConn conn;
+            if (!LoadMverseConn(conn)) {
+                PostMverseStatus(false, false, "", "");
+                return;
+            }
+            auto r = mverse::Ping(conn.base, conn.token);
+            PostMverseStatus(true, r.ok, conn.url, r.error_code);
+        }).detach();
+    } else if (msg.action == "mverse_connect") {
+        auto str = [&](const char* key) {
+            return msg.payload.is_object() && msg.payload.contains(key) && msg.payload[key].is_string()
+                       ? msg.payload[key].get<std::string>() : std::string();
+        };
+        std::string url = str("url");
+        std::string token = str("token");
+        while (!url.empty() && url.back() == '/') url.pop_back();
+        MverseConn existing;
+        bool configured = LoadMverseConn(existing);
+        mverse::BaseUrl base;
+        if (!mverse::ParseBaseUrl(url, base)) {
+            PostMverseStatus(configured, false, url, "INVALID_URL");
+        } else if (!mverse::IsValidToken(token)) {
+            PostMverseStatus(configured, false, url, "INVALID_TOKEN");
+        } else {
+            // Chỉ lưu sau khi máy chủ xác nhận token đọc được Note API.
+            std::thread([base, url, token, configured]() {
+                auto r = mverse::Ping(base, token);
+                if (!r.ok) {
+                    PostMverseStatus(configured, false, url, r.error_code);
+                    return;
+                }
+                std::string secret = nlohmann::json{{"url", url}, {"token", token}}.dump();
+                bool saved = secret_store::Save(secret_store::DefaultPath(), secret);
+                SecureZeroMemory(secret.data(), secret.size());
+                PostMverseStatus(saved, saved, url, saved ? "" : "SAVE_FAILED");
+            }).detach();
+        }
+    } else if (msg.action == "mverse_disconnect") {
+        bool removed = secret_store::Remove(secret_store::DefaultPath());
+        PostMverseStatus(!removed, false, "", removed ? "" : "REMOVE_FAILED");
     } else if (msg.action == Actions::SAVE_IMAGE || msg.action == "save_image") {
         std::string b64 = msg.payload.value("data", "");
         std::string ext = msg.payload.value("ext", "png");

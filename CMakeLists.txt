@@ -41,6 +41,7 @@ set(CORE_SOURCES
     src/core/reminder_manager.cpp
     src/core/share_service.cpp
     src/platform/ipc_message.cpp
+    src/core/mverse_api.cpp
 )
 
 # Test Runners
@@ -50,16 +51,19 @@ add_executable(test_ipc_message tests/test_ipc_message.cpp src/platform/ipc_mess
 add_executable(test_reminder_parser tests/unit/test_reminder_parser.cpp src/core/markdown_engine.cpp)
 add_executable(test_reminder_manager tests/unit/test_reminder_manager.cpp src/core/reminder_manager.cpp src/core/markdown_engine.cpp)
 add_executable(test_share_contract tests/unit/test_share_contract.cpp src/core/share_service.cpp src/platform/ipc_message.cpp)
+add_executable(test_mverse_api tests/unit/test_mverse_api.cpp src/core/mverse_api.cpp)
 
 if(WIN32)
     add_executable(test_window_controller tests/test_window_controller.cpp src/platform/window_controller.cpp)
     target_link_libraries(test_window_controller PRIVATE user32 dwmapi)
+    add_executable(test_secret_store tests/unit/test_secret_store.cpp src/platform/secret_store.cpp)
+    target_link_libraries(test_secret_store PRIVATE crypt32 shell32)
 endif()
 
 if(BUILD_TESTING)
-    set(TEST_TARGETS markdown_engine storage_manager ipc_message reminder_parser reminder_manager share_contract)
+    set(TEST_TARGETS markdown_engine storage_manager ipc_message reminder_parser reminder_manager share_contract mverse_api)
     if(WIN32)
-        list(APPEND TEST_TARGETS window_controller)
+        list(APPEND TEST_TARGETS window_controller secret_store)
     endif()
     foreach(test_name ${TEST_TARGETS})
         add_test(NAME ${test_name} COMMAND test_${test_name})
@@ -100,6 +104,8 @@ else()
         src/platform/window_controller.cpp
         src/platform/webview_host.cpp
         src/platform/notification_service.cpp
+        src/platform/mverse_http.cpp
+        src/platform/secret_store.cpp
         resources/app.rc
         ${CORE_SOURCES}
     )
@@ -115,6 +121,7 @@ else()
             ole32
             shell32
             winhttp
+            crypt32
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/build/native/x64/WebView2LoaderStatic.lib
         )
     else()
@@ -124,6 +131,7 @@ else()
             ole32
             shell32
             winhttp
+            crypt32
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/build/native/x64/WebView2Loader.dll.lib
         )
     endif()

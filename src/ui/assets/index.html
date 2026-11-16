@@ -445,6 +445,10 @@
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-globe"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
                     <span>Chia sẻ Web</span>
                 </button>
+                <button type="button" class="settings-tab-btn" data-tab="mverse">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-link"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    <span>M-VERSE</span>
+                </button>
             </div>
 
             <div class="settings-content">
@@ -618,6 +622,26 @@
                             <p>Khi bấm Chia sẻ, nội dung ghi chú và ảnh được nén trực tiếp vào mã băm đường dẫn URL. Không hề có máy chủ nào lưu dữ liệu của bạn, đảm bảo tính riêng tư tuyệt đối.</p>
                         </div>
                     </div>
+                </div>
+
+                <!-- TAB 4: KẾT NỐI M-VERSE (B3.2) -->
+                <div id="tab-pane-mverse" class="settings-tab-pane hidden">
+                    <div class="setting-section-desc">Kết nối máy chủ M-VERSE để đọc/lưu ghi chú M-VERSE. Ghi chú cục bộ không bị đổi.</div>
+                    <div class="setting-group">
+                        <label for="mverse-url-input">Địa chỉ máy chủ:</label>
+                        <input type="text" id="mverse-url-input" placeholder="http://127.0.0.1:8080" value="http://127.0.0.1:8080" autocomplete="off" spellcheck="false">
+                        <small class="helper-text">Cùng máy: http://127.0.0.1:&lt;cổng backend&gt;. Máy khác: địa chỉ https Tailscale.</small>
+                    </div>
+                    <div class="setting-group">
+                        <label for="mverse-token-input">Token thiết bị:</label>
+                        <input type="password" id="mverse-token-input" placeholder="mvt_…" autocomplete="off" spellcheck="false">
+                        <small class="helper-text">Tạo bằng lệnh create-token trên máy chạy M-VERSE. Token được mã hóa trong Windows, không lưu trong thư mục ghi chú.</small>
+                    </div>
+                    <div class="modal-actions">
+                        <button type="button" id="btn-mverse-disconnect" class="btn-secondary">Ngắt kết nối</button>
+                        <button type="button" id="btn-mverse-connect" class="btn-accent">Kết nối</button>
+                    </div>
+                    <p id="mverse-status" class="helper-text" role="status">Chưa kiểm tra kết nối.</p>
                 </div>
             </div>
 
