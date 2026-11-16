@@ -3,23 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Chỉ chạy script từ file của app: chặn <script> inline, onerror=/onclick= trong nội dung note. file: cho bản macOS (loadFileURL). -->
+    <meta http-equiv="Content-Security-Policy" content="script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
     <title>Note Local</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="stylesheet" href="style.css?v=2.9">
-    <script>
-        window.addEventListener("error", function(e) {
-            console.error("Global JS Error:", e.error || e.message);
-            var t = document.getElementById("toast");
-            if (t) {
-                t.textContent = "Lỗi JS: " + (e.message || e);
-                t.classList.remove("hidden");
-                setTimeout(function() { t.classList.add("hidden"); }, 5000);
-            }
-        });
-        window.addEventListener("unhandledrejection", function(e) {
-            console.error("Unhandled Promise Rejection:", e.reason);
-        });
-    </script>
+    <script src="boot.js"></script>
 </head>
 <body>
     <!-- Ultra-Minimal Header -->

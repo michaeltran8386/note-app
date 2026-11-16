@@ -206,6 +206,18 @@ void HandleWebMessage(const std::string& raw_json) {
     IPCMessage msg;
     if (!IPCBridge::Parse(raw_json, msg)) return;
 
+    // tab_id (và id của create_tab) đi vào đường dẫn file và config.json: từ chối giá trị lạ ngay tại cửa IPC.
+    auto bad_id = [&](const char* key) {
+        return msg.payload.is_object() && msg.payload.contains(key) &&
+               (!msg.payload[key].is_string() || !StorageManager::IsValidTabId(msg.payload[key].get<std::string>()));
+    };
+    if (bad_id("tab_id") || ((msg.action == Actions::CREATE_TAB || msg.action == "create_tab") && bad_id("id"))) {
+        if (msg.action == Actions::SAVE_NOTE || msg.action == "save_note") {
+            PostWebMessageSafe(IPCBridge::Serialize("save_result", {{"tab_id", ""}, {"ok", false}, {"error_code", "INVALID_TAB_ID"}}));
+        }
+        return;
+    }
+
     if (msg.action == "request_init") {
         SendInitState();
     } else if (msg.action == Actions::SAVE_NOTE || msg.action == "save_note") {
@@ -218,8 +230,12 @@ void HandleWebMessage(const std::string& raw_json) {
         } else {
             md = MarkdownEngine::SerializeToMarkdown("", html);
         }
-        StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", tab_id, md);
-        
+        bool saved = StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", tab_id, md);
+        // Báo kết quả để UI hiện lỗi khi không ghi được (trước đây thất bại im lặng).
+        g_webview.PostWebMessage(IPCBridge::Serialize("save_result",
+            {{"tab_id", tab_id}, {"ok", saved}, {"error_code", saved ? "" : "WRITE_FAILED"}}));
+        if (!saved) return;
+
         // Cập nhật lại reminder scheduler tức thì theo nội dung vừa lưu
         ReminderManager::Instance().SyncNoteReminders(tab_id, md);
     } else if (msg.action == Actions::SWITCH_TAB || msg.action == "switch_tab") {
@@ -315,9 +331,8 @@ void HandleWebMessage(const std::string& raw_json) {
         if (!b64.empty()) {
             auto bytes = IPCBridge::DecodeBase64(b64);
             std::string saved_path = StorageManager::SaveAssetImage(g_base_dir + "/assets", bytes, ext);
-            
-            fs::path rel = fs::relative(saved_path, g_base_dir);
-            std::string rel_str = rel.generic_string();
+            // Lưu thất bại (ext lạ, lỗi ghi): path rỗng để UI gỡ ảnh tạm và báo lỗi.
+            std::string rel_str = saved_path.empty() ? "" : fs::relative(saved_path, g_base_dir).generic_string();
 
             nlohmann::json reply;
             reply["path"] = rel_str;

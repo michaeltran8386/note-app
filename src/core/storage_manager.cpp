@@ -4,9 +4,46 @@
 #include <filesystem>
 #include <chrono>
 #include <random>
+#include <cctype>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+
+bool StorageManager::IsValidTabId(const std::string& id) {
+    // ^(tab|mv)_[A-Za-z0-9_-]{1,80}$ — tab_id đi thẳng vào đường dẫn file, chặn "../" và ký tự đặc biệt.
+    size_t prefix = id.rfind("tab_", 0) == 0 ? 4 : (id.rfind("mv_", 0) == 0 ? 3 : 0);
+    if (prefix == 0 || id.size() <= prefix || id.size() - prefix > 80) return false;
+    for (size_t i = prefix; i < id.size(); ++i) {
+        char c = id[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// Ghi file tạm rồi đổi tên: mất điện/crash giữa chừng không để lại file rỗng hoặc cụt.
+static bool WriteFileAtomic(const std::string& path, const char* data, size_t size) {
+    std::string tmp = path + ".tmp";
+    std::error_code ec;
+    {
+        std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+        if (!file.is_open()) return false;
+        file.write(data, static_cast<std::streamsize>(size));
+        file.flush();
+        if (!file) {
+            file.close();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        std::error_code ignore;
+        fs::remove(tmp, ignore);
+        return false;
+    }
+    return true;
+}
 
 void StorageManager::EnsureValidTabs(AppConfig& config) {
     if (config.tabs.empty()) {
@@ -37,10 +74,8 @@ bool StorageManager::SaveConfig(const std::string& path, const AppConfig& config
         }
         j["tabs"] = tabs_arr;
 
-        std::ofstream file(path, std::ios::binary);
-        if (!file.is_open()) return false;
-        file << j.dump(2);
-        return true;
+        std::string text = j.dump(2);
+        return WriteFileAtomic(path, text.data(), text.size());
     } catch (...) {
         return false;
     }
@@ -86,21 +121,20 @@ bool StorageManager::LoadConfig(const std::string& path, AppConfig& out_config) 
 }
 
 bool StorageManager::SaveNoteMarkdown(const std::string& notes_dir, const std::string& tab_id, const std::string& markdown_content) {
+    if (!IsValidTabId(tab_id)) return false;
     try {
         if (!fs::exists(notes_dir)) {
             fs::create_directories(notes_dir);
         }
         std::string file_path = notes_dir + "/" + tab_id + ".md";
-        std::ofstream file(file_path, std::ios::binary);
-        if (!file.is_open()) return false;
-        file.write(markdown_content.data(), markdown_content.size());
-        return true;
+        return WriteFileAtomic(file_path, markdown_content.data(), markdown_content.size());
     } catch (...) {
         return false;
     }
 }
 
 std::string StorageManager::LoadNoteMarkdown(const std::string& notes_dir, const std::string& tab_id) {
+    if (!IsValidTabId(tab_id)) return "";
     try {
         std::string file_path = notes_dir + "/" + tab_id + ".md";
         if (!fs::exists(file_path)) return "";
@@ -112,7 +146,10 @@ std::string StorageManager::LoadNoteMarkdown(const std::string& notes_dir, const
     }
 }
 
-std::string StorageManager::SaveAssetImage(const std::string& assets_dir, const std::vector<uint8_t>& image_bytes, const std::string& ext) {
+std::string StorageManager::SaveAssetImage(const std::string& assets_dir, const std::vector<uint8_t>& image_bytes, const std::string& raw_ext) {
+    std::string ext = raw_ext;
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ext != "jpg" && ext != "jpeg" && ext != "png" && ext != "gif" && ext != "webp") return "";
     try {
         if (!fs::exists(assets_dir)) {
             fs::create_directories(assets_dir);
@@ -136,6 +173,7 @@ std::string StorageManager::SaveAssetImage(const std::string& assets_dir, const 
 }
 
 bool StorageManager::DeleteNote(const std::string& notes_dir, const std::string& tab_id) {
+    if (!IsValidTabId(tab_id)) return false;
     try {
         std::string file_path = notes_dir + "/" + tab_id + ".md";
         if (fs::exists(file_path)) {

@@ -19,6 +19,9 @@ public:
     static bool SaveConfig(const std::string& path, const AppConfig& config);
     static bool LoadConfig(const std::string& path, AppConfig& out_config);
 
+    // tab_id hợp lệ: ^(tab|mv)_[A-Za-z0-9_-]{1,80}$. Mọi thao tác file note từ chối id khác.
+    static bool IsValidTabId(const std::string& id);
+
     static bool SaveNoteMarkdown(const std::string& notes_dir, const std::string& tab_id, const std::string& markdown_content);
     static std::string LoadNoteMarkdown(const std::string& notes_dir, const std::string& tab_id);
 

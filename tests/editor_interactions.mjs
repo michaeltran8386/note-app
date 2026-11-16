@@ -96,14 +96,30 @@ try {
         const text=ed.querySelector('.todo-text'),check=ed.querySelector('.todo-check');
         assert(text&&check,'todo markup');assert(text.contains(getSelection().anchorNode),'todo caret');
         check.click();assert(ed.querySelector('.todo-item').classList.contains('checked'),'checkbox handler');`);
+    await test('CSP blocks inline handlers and scripts from note content', `
+        window.__xss=0;
+        ed.innerHTML='<p><img src="missing-image" onerror="window.__xss=1"></p><p><a href="javascript:window.__xss=2">x</a></p>';
+        ed.querySelector('a').click();
+        await new Promise(r=>setTimeout(r,300));
+        assert(window.__xss===0,'note content executed script: '+window.__xss);`);
+    await test('failed save_result shows a visible error', `
+        const toast=document.getElementById('toast');
+        window.__onMacIPCMessage({action:'save_result',payload:{tab_id:'tab_x',ok:false,error_code:'WRITE_FAILED'}});
+        assert(!toast.classList.contains('hidden')&&toast.textContent.includes('Chưa lưu'),'save error toast');`);
     let html = await readFile(join(root, 'index.html'), 'utf8');
     const override = process.argv.find(arg=>arg.startsWith('--editor-script='));
     const app = await readFile(override ? override.slice(16) : join(root, 'editor.js'), 'utf8');
     const css = await readFile(join(root, 'style.css'), 'utf8');
     const setup = `window.testIPC=[];window.chrome=window.chrome||{};window.chrome.webview={postMessage:m=>testIPC.push(JSON.parse(m)),addEventListener:()=>{}};`;
     html = html.replace(/<link[^>]+href="style.css[^>]*>/, () => `<style>${css}</style>`)
-        .replace(/<script src="editor.js[^>]*><\/script>/, () => `<script>${setup}</script><script>${app}</script>`);
-    server=createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html)});
+        .replace(/<script src="editor.js[^>]*><\/script>/, () => `<script src="/test-setup.js"></script><script src="/editor.js"></script>`);
+    // Phục vụ script thành file riêng (không inline) để CSP thật trong index.html vẫn bật khi test.
+    const scripts = {'/test-setup.js': setup, '/editor.js': app, '/boot.js': await readFile(join(root, 'boot.js'), 'utf8')};
+    server=createServer((req,res)=>{
+        const body=scripts[req.url.split('?')[0]];
+        res.setHeader('Content-Type',body===undefined?'text/html; charset=utf-8':'text/javascript; charset=utf-8');
+        res.end(body??html);
+    });
     server.listen(0,'127.0.0.1');await once(server,'listening');
     const candidatePaths = [
         process.env.EDGE_PATH,

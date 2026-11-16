@@ -562,7 +562,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
                 html << "</colgroup>";
                 html << "<thead><tr>";
                 for (const auto& h : headers) {
-                    html << "<th contenteditable=\"true\">" << h << "<div class=\"col-resizer\" contenteditable=\"false\"></div></th>";
+                    html << "<th contenteditable=\"true\">" << EscapeHtml(h) << "<div class=\"col-resizer\" contenteditable=\"false\"></div></th>";
                 }
                 html << "</tr></thead><tbody>";
                 for (size_t r = 2; r < tbl_lines.size(); ++r) {
@@ -570,7 +570,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
                     html << "<tr>";
                     for (size_t c = 0; c < headers.size(); ++c) {
                         std::string val = (c < cells.size()) ? cells[c] : "";
-                        html << "<td contenteditable=\"true\">" << val << "</td>";
+                        html << "<td contenteditable=\"true\">" << EscapeHtml(val) << "</td>";
                     }
                     html << "</tr>";
                 }
@@ -620,15 +620,15 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
 
         // Headings: #, ##, ###
         if (trimmed.rfind("### ", 0) == 0) {
-            html << "<h3>" << trimmed.substr(4) << "</h3>";
+            html << "<h3>" << EscapeHtml(trimmed.substr(4)) << "</h3>";
             continue;
         }
         if (trimmed.rfind("## ", 0) == 0) {
-            html << "<h2>" << trimmed.substr(3) << "</h2>";
+            html << "<h2>" << EscapeHtml(trimmed.substr(3)) << "</h2>";
             continue;
         }
         if (trimmed.rfind("# ", 0) == 0) {
-            html << "<h1>" << trimmed.substr(2) << "</h1>";
+            html << "<h1>" << EscapeHtml(trimmed.substr(2)) << "</h1>";
             continue;
         }
 
@@ -669,7 +669,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
             }
 
             // Normal Blockquote
-            html << "<blockquote>" << bq_content << "</blockquote>";
+            html << "<blockquote>" << EscapeHtml(bq_content) << "</blockquote>";
             continue;
         }
 
@@ -693,7 +693,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
                              reminder.display_datetime + "</span>";
             }
             html << "<div class=\"todo-item\"><input type=\"checkbox\" class=\"todo-check\" checked><span class=\"todo-text\" contenteditable=\"true\">"
-                 << text << "</span>" << badge_html << "<button type=\"button\" class=\"todo-reminder-btn\" title=\"Hẹn giờ nhắc việc\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/></svg></button></div>";
+                 << EscapeHtml(text) << "</span>" << badge_html << "<button type=\"button\" class=\"todo-reminder-btn\" title=\"Hẹn giờ nhắc việc\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/></svg></button></div>";
             continue;
         }
 
@@ -712,7 +712,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
                              reminder.display_datetime + "</span>";
             }
             html << "<div class=\"todo-item\"><input type=\"checkbox\" class=\"todo-check\"><span class=\"todo-text\" contenteditable=\"true\">"
-                 << text << "</span>" << badge_html << "<button type=\"button\" class=\"todo-reminder-btn\" title=\"Hẹn giờ nhắc việc\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/></svg></button></div>";
+                 << EscapeHtml(text) << "</span>" << badge_html << "<button type=\"button\" class=\"todo-reminder-btn\" title=\"Hẹn giờ nhắc việc\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/></svg></button></div>";
             continue;
         }
 
@@ -720,7 +720,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
         if ((trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) &&
             trimmed.rfind("- [", 0) != 0 && trimmed.rfind("* [", 0) != 0) {
             std::string text = Trim(trimmed.substr(2));
-            html << "<ul><li>" << text << "</li></ul>";
+            html << "<ul><li>" << EscapeHtml(text) << "</li></ul>";
             continue;
         }
 
@@ -729,7 +729,7 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
         std::smatch nlm;
         if (std::regex_match(trimmed, nlm, num_list_regex)) {
             std::string text = Trim(nlm[2].str());
-            html << "<ol><li>" << text << "</li></ol>";
+            html << "<ol><li>" << EscapeHtml(text) << "</li></ol>";
             continue;
         }
 
@@ -756,13 +756,20 @@ std::string MarkdownEngine::ParseToHtml(const std::string& markdown_text) {
                 }
             }
 
-            std::string style_attr = " style=\"width: " + width_spec + ";\"";
-            html << "<p class=\"image-wrapper\"><img src=\"" << render_src << "\" data-asset-src=\"" << src << "\"" << style_attr << " class=\"note-image\"></p>";
+            std::string style_attr = " style=\"width: " + EscapeHtml(width_spec) + ";\"";
+            html << "<p class=\"image-wrapper\"><img src=\"" << EscapeHtml(render_src) << "\" data-asset-src=\"" << EscapeHtml(src) << "\"" << style_attr << " class=\"note-image\"></p>";
             continue;
         }
 
-        // Paragraph thường
-        html << "<p>" << trimmed << "</p>";
+        // Bố cục nhiều cột: editor lưu outerHTML nguyên dòng; đưa thẳng ra (không bọc <p>, tránh lồng HTML sai).
+        // Chỉ khớp đúng khối editor tự sinh; mọi HTML khác bị escape bên dưới. CSP trong index.html chặn script.
+        if (trimmed.rfind("<div class=\"block-columns\"", 0) == 0) {
+            html << trimmed;
+            continue;
+        }
+
+        // Paragraph thường: văn bản người dùng, luôn escape (chống XSS khi mở lại note).
+        html << "<p>" << EscapeHtml(trimmed) << "</p>";
     }
 
     std::string res = html.str();

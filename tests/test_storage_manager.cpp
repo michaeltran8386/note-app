@@ -62,8 +62,49 @@ void test_save_asset_image() {
     std::filesystem::remove_all(assets_dir);
 }
 
+void test_rejects_unsafe_tab_ids_and_ext() {
+    // B3.1: tab_id đi vào đường dẫn file; chặn path traversal.
+    std::string notes_dir = "test_notes_guard";
+    ASSERT_TRUE(StorageManager::IsValidTabId("tab_default"));
+    ASSERT_TRUE(StorageManager::IsValidTabId("tab_1731744000000_3"));
+    ASSERT_TRUE(StorageManager::IsValidTabId("mv_0f8a3c2e-1b2d-4c5e-8f90-123456789abc"));
+    for (const char* bad : {"", "tab_", "../x", "tab_../../evil", "tab_a/b", "tab_a\\b", "tab_a.b", "note_1",
+                            "TAB_1", "tab_ x", "tab_ộ"}) {
+        ASSERT_FALSE(StorageManager::IsValidTabId(bad));
+        ASSERT_FALSE(StorageManager::SaveNoteMarkdown(notes_dir, bad, "x"));
+        ASSERT_FALSE(StorageManager::DeleteNote(notes_dir, bad));
+        ASSERT_STR_EQ(StorageManager::LoadNoteMarkdown(notes_dir, bad).c_str(), "");
+    }
+    ASSERT_FALSE(StorageManager::IsValidTabId("tab_" + std::string(81, 'a')));
+    ASSERT_FALSE(std::filesystem::exists("evil.md"));
+
+    std::vector<uint8_t> bytes = {1, 2, 3};
+    ASSERT_TRUE(StorageManager::SaveAssetImage("test_assets_guard", bytes, "exe").empty());
+    ASSERT_TRUE(StorageManager::SaveAssetImage("test_assets_guard", bytes, "jpg/../../x").empty());
+    ASSERT_FALSE(StorageManager::SaveAssetImage("test_assets_guard", bytes, "JPG").empty());
+    std::filesystem::remove_all(notes_dir);
+    std::filesystem::remove_all("test_assets_guard");
+}
+
+void test_atomic_overwrite_leaves_no_tmp() {
+    std::string notes_dir = "test_notes_atomic";
+    ASSERT_TRUE(StorageManager::SaveNoteMarkdown(notes_dir, "tab_atomic", "bản dài ban đầu có nhiều chữ hơn"));
+    ASSERT_TRUE(StorageManager::SaveNoteMarkdown(notes_dir, "tab_atomic", "ngắn"));
+    ASSERT_STR_EQ(StorageManager::LoadNoteMarkdown(notes_dir, "tab_atomic").c_str(), "ngắn");
+    ASSERT_FALSE(std::filesystem::exists(notes_dir + "/tab_atomic.md.tmp"));
+
+    AppConfig cfg;
+    StorageManager::EnsureValidTabs(cfg);
+    ASSERT_TRUE(StorageManager::SaveConfig(notes_dir + "/config.json", cfg));
+    ASSERT_TRUE(StorageManager::SaveConfig(notes_dir + "/config.json", cfg));
+    ASSERT_FALSE(std::filesystem::exists(notes_dir + "/config.json.tmp"));
+    std::filesystem::remove_all(notes_dir);
+}
+
 int main() {
     std::cout << "Running Storage Manager Tests..." << std::endl;
+    test_rejects_unsafe_tab_ids_and_ext();
+    test_atomic_overwrite_leaves_no_tmp();
     test_storage_config_and_utf8();
     test_storage_fallback_on_empty_tabs();
     test_save_and_load_markdown();

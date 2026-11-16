@@ -197,8 +197,44 @@ void test_bullet_and_numbered_lists() {
     ASSERT_TRUE(html_mixed.find("<ul><li>Gạch đầu dòng bình thường</li></ul>") != std::string::npos);
 }
 
+void test_user_text_is_escaped() {
+    // B3.1: văn bản người dùng không được trở thành HTML khi mở lại note (XSS).
+    std::string md = "So sánh a < b && c > d, thẻ <img src=x onerror=alert(1)>\n"
+                     "# Tiêu đề <script>alert(1)</script>\n"
+                     "> trích <b>dẫn</b>\n"
+                     "- [ ] việc <img src=x onerror=alert(2)>\n"
+                     "- mục <i>x</i>\n"
+                     "1. bước <u>y</u>\n"
+                     "| <b>A</b> |\n| --- |\n| <img src=x onerror=alert(3)> |\n"
+                     "![image|50%\" onerror=\"alert(4)](assets/a.jpg\" onerror=\"alert(5))";
+    std::string html = MarkdownEngine::ParseToHtml(md);
+    ASSERT_TRUE(html.find("<img src=x") == std::string::npos);
+    ASSERT_TRUE(html.find("<script>") == std::string::npos);
+    ASSERT_TRUE(html.find("<b>") == std::string::npos);
+    ASSERT_TRUE(html.find("<i>") == std::string::npos);
+    ASSERT_TRUE(html.find("<u>") == std::string::npos);
+    ASSERT_TRUE(html.find("\" onerror=") == std::string::npos);
+    ASSERT_TRUE(html.find("<p>So sánh a &lt; b &amp;&amp; c &gt; d, thẻ &lt;img src=x onerror=alert(1)&gt;</p>") != std::string::npos);
+    ASSERT_TRUE(html.find("<h1>Tiêu đề &lt;script&gt;") != std::string::npos);
+    ASSERT_TRUE(html.find("<blockquote>trích &lt;b&gt;dẫn&lt;/b&gt;</blockquote>") != std::string::npos);
+    ASSERT_TRUE(html.find("việc &lt;img") != std::string::npos);
+}
+
+void test_columns_block_passthrough_without_p() {
+    std::string cols = "<div class=\"block-columns\" data-cols=\"2\"><div class=\"block-column\"><p>Cột trái</p></div>"
+                       "<div class=\"block-column\"><p>Cột phải</p></div></div>";
+    std::string html = MarkdownEngine::ParseToHtml("Trước\n" + cols + "\nSau");
+    ASSERT_TRUE(html.find(cols) != std::string::npos);
+    ASSERT_TRUE(html.find("<p>" + cols) == std::string::npos);
+    ASSERT_TRUE(html.find("<p>Trước</p>") != std::string::npos);
+    // HTML khác (không phải khối cột của editor) bị escape.
+    ASSERT_TRUE(MarkdownEngine::ParseToHtml("<div class=\"evil\">x</div>").find("&lt;div") != std::string::npos);
+}
+
 int main() {
     std::cout << "Running Markdown Engine Tests..." << std::endl;
+    test_user_text_is_escaped();
+    test_columns_block_passthrough_without_p();
     test_serialize_todos_and_text();
     test_serialize_images_with_dimensions();
     test_parse_to_html();

@@ -154,6 +154,12 @@
                 img = pendingImages.shift();
             }
 
+            if (!payload.path) {
+                // Native không lưu được ảnh: gỡ ảnh tạm (data URL) để không ghi base64 vào ghi chú.
+                if (img && img.parentNode) (img.closest(".image-wrapper") || img).remove();
+                showToast("Không lưu được ảnh vào ổ đĩa.", 5000);
+                return;
+            }
             if (img && img.parentNode) {
                 img.dataset.assetSrc = payload.path;
                 img.src = fullUrl;
@@ -161,6 +167,10 @@
                 insertImage(fullUrl);
             }
             triggerSave();
+        } else if (action === "save_result") {
+            if (!payload.ok) {
+                showToast("⚠ Chưa lưu được ghi chú vào ổ đĩa! Hãy sao chép nội dung để tránh mất.", 8000);
+            }
         } else if (action === "update_pin") {
             isPinned = payload.always_on_top;
             btnPin.classList.toggle("pinned", isPinned);
