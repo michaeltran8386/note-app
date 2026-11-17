@@ -131,7 +131,11 @@ try {
         const img=new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true});
         img.clipboardData.items.add(new File([new Uint8Array([1,2])],'a.png',{type:'image/png'}));
         ed.firstChild.dispatchEvent(img);
-        assert(img.defaultPrevented&&!ed.querySelector('img'),'image paste allowed in M-VERSE tab');
+        assert(img.defaultPrevented&&!document.getElementById('toast').textContent.includes('bản sau'),'image paste blocked in M-VERSE tab');
+        window.__onMacIPCMessage({action:'image_saved',payload:{img_id:'',path:'/api/assets/46cf6b66-5b30-47cf-95b6-be5c14f4595f'}});
+        const up=ed.querySelector('img[data-asset-src="/api/assets/46cf6b66-5b30-47cf-95b6-be5c14f4595f"]');
+        assert(up&&up.getAttribute('src')==='https://mverse-asset.invalid/api/assets/46cf6b66-5b30-47cf-95b6-be5c14f4595f','uploaded image not shown via asset host');
+        up.closest('.image-wrapper')?up.closest('.image-wrapper').remove():up.remove();
         deliver({action:'save_result',payload:{tab_id:tab,ok:false,error_code:'VERSION_CONFLICT'}});
         assert(bar.classList.contains('error')&&bar.textContent.includes('sửa ở nơi khác'),'conflict bar');
         testIPC.length=0;

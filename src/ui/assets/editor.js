@@ -156,7 +156,9 @@
             showToast("Không tạo được note M-VERSE: " + mverseErrorText(payload.error_code), 6000);
         } else if (action === "image_saved") {
             const imgId = payload.img_id;
-            const fullUrl = "https://notelocal.app/" + payload.path;
+            // Ảnh M-VERSE ("/api/assets/<uuid>") hiện qua host ảnh native (B4.5); ảnh local qua notelocal.app.
+            const fullUrl = (payload.path || "").startsWith("/api/assets/")
+                ? "https://mverse-asset.invalid" + payload.path : "https://notelocal.app/" + payload.path;
 
             let img = null;
             if (imgId) {
@@ -169,14 +171,15 @@
             if (!payload.path) {
                 // Native không lưu được ảnh: gỡ ảnh tạm (data URL) để không ghi base64 vào ghi chú.
                 if (img && img.parentNode) (img.closest(".image-wrapper") || img).remove();
-                showToast("Không lưu được ảnh vào ổ đĩa.", 5000);
+                showToast(isMverseTab(currentTabId) ? "Không tải được ảnh lên M-VERSE." : "Không lưu được ảnh vào ổ đĩa.", 5000);
                 return;
             }
             if (img && img.parentNode) {
                 img.dataset.assetSrc = payload.path;
                 img.src = fullUrl;
             } else if (!img) {
-                insertImage(fullUrl);
+                const added = insertImage(fullUrl);
+                if (added) added.dataset.assetSrc = payload.path;
             }
             triggerSave();
         } else if (action === "mverse_status") {
@@ -1717,14 +1720,6 @@
             }
         }
 
-        // Ảnh local không mở được trên Hub/iPhone; ảnh cho note M-VERSE thuộc B4 (D10).
-        if (imageFile && isMverseTab(currentTabId) && editor.contains(e.target)) {
-            e.preventDefault();
-            e.stopPropagation();
-            showToast("Ảnh cho note M-VERSE sẽ có ở bản sau (B4).", 3500);
-            return;
-        }
-
         if (imageFile) {
             e.preventDefault();
             e.stopPropagation();
@@ -1735,10 +1730,12 @@
                 const imgId = "img_" + Date.now() + "_" + Math.floor(Math.random() * 10000);
                 const img = insertImage(dataUrl, imgId);
 
+                // Tab M-VERSE: native tải ảnh lên /api/assets thay vì ghi vào assets/ local.
                 sendIPC("save_image", {
                     img_id: imgId,
                     data: dataUrl,
-                    ext: "jpg"
+                    ext: "jpg",
+                    tab_id: currentTabId
                 });
             });
             return;

@@ -660,7 +660,24 @@ void HandleWebMessage(const std::string& raw_json) {
         std::string b64 = msg.payload.value("data", "");
         std::string ext = msg.payload.value("ext", "png");
         std::string img_id = msg.payload.value("img_id", "");
-        if (!b64.empty()) {
+        if (!b64.empty() && IsMverseTab(msg.payload.value("tab_id", ""))) {
+            // Note M-VERSE: tải ảnh lên /api/assets bằng token (thread nền); không ghi gì vào assets/ local.
+            std::thread([b64, img_id]() {
+                size_t semi = b64.find(';');
+                std::string mime = b64.rfind("data:", 0) == 0 && semi != std::string::npos ? b64.substr(5, semi - 5) : "image/jpeg";
+                auto bytes = IPCBridge::DecodeBase64(b64);
+                std::string path;
+                MverseConn conn;
+                if (!bytes.empty() && bytes.size() <= mverse::kMaxAssetBytes && LoadMverseConn(conn)) {
+                    auto r = mverse::Request(conn.base, conn.token, "POST", "/api/assets", std::string(bytes.begin(), bytes.end()), mime);
+                    if (r.ok && r.data.is_object() && r.data.contains("asset") && r.data["asset"].is_object() &&
+                        r.data["asset"].value("id", "") != "" && mverse::IsNoteId(r.data["asset"].value("id", ""))) {
+                        path = "/api/assets/" + r.data["asset"].value("id", "");
+                    }
+                }
+                PostWebMessageSafe(IPCBridge::Serialize("image_saved", {{"path", path}, {"img_id", img_id}}));
+            }).detach();
+        } else if (!b64.empty()) {
             auto bytes = IPCBridge::DecodeBase64(b64);
             std::string saved_path = StorageManager::SaveAssetImage(g_base_dir + "/assets", bytes, ext);
             // Lưu thất bại (ext lạ, lỗi ghi): path rỗng để UI gỡ ảnh tạm và báo lỗi.
