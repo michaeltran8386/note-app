@@ -106,34 +106,58 @@ try {
         const toast=document.getElementById('toast');
         window.__onMacIPCMessage({action:'save_result',payload:{tab_id:'tab_x',ok:false,error_code:'WRITE_FAILED'}});
         assert(!toast.classList.contains('hidden')&&toast.textContent.includes('Chưa lưu'),'save error toast');`);
-    // B3.3: tab M-VERSE chỉ xem, không bao giờ gửi save_note; danh sách hiện tiêu đề dạng chữ.
+    // B3.3–B3.4: tab M-VERSE lưu qua native (save_note) chỉ khi đã tải xong và không xung đột; danh sách hiện tiêu đề dạng chữ.
     const mvId = '9b2a02a6-6a45-4331-bece-dcd8ab5aed11';
     const localState = `{action:'init_state',payload:{tabs:[{id:'tab_a',title:'A'}],active_tab_id:'tab_a',content_html:'<p>local</p>'}}`;
-    await test('M-VERSE tab is read-only and never sends save_note', `
+    await test('M-VERSE tab autosaves, reports status, stops on 409', `
         const deliver=m=>window.__onMacIPCMessage(m);
-        deliver({action:'init_state',payload:{tabs:[{id:'tab_a',title:'A'},{id:'mv_${mvId}',title:'Việc'}],active_tab_id:'mv_${mvId}',source:'mverse',content_html:'<p>từ máy chủ</p><table class="note-table"><tbody><tr><td>ô</td></tr></tbody></table>',version:2,loading:false}});
-        assert(ed.contentEditable==='false','editor editable');
-        assert(!ed.querySelector('[contenteditable="true"]'),'nested editable');
-        assert(!document.getElementById('mverse-bar').classList.contains('hidden'),'bar hidden');
+        const bar=document.getElementById('mverse-bar'), retry=document.getElementById('btn-mverse-retry');
+        const tab='mv_${mvId}';
+        const saves=()=>testIPC.filter(m=>m.action==='save_note');
+        deliver({action:'init_state',payload:{tabs:[{id:'tab_a',title:'A'},{id:tab,title:'Việc'}],active_tab_id:tab,source:'mverse',content_html:'<p>từ máy chủ</p>',version:2,loading:false}});
+        assert(ed.contentEditable==='true','loaded M-VERSE tab not editable');
         assert(document.querySelector('.tab-item.active').classList.contains('tab-mverse'),'tab marker');
         testIPC.length=0;
         ed.dispatchEvent(new InputEvent('input',{bubbles:true}));
-        ed.dispatchEvent(new Event('compositionend',{bubbles:true}));
         await new Promise(r=>setTimeout(r,450));
-        document.querySelector('.tab-item[data-id="tab_a"]').click();
-        assert(!testIPC.some(m=>m.action==='save_note'),'save_note sent: '+JSON.stringify(testIPC));
-        assert(testIPC.some(m=>m.action==='switch_tab'&&m.payload.tab_id==='tab_a'),'switch_tab');
+        assert(saves().length===1&&saves()[0].payload.tab_id===tab&&saves()[0].payload.markdown.includes('từ máy chủ'),'autosave: '+JSON.stringify(testIPC));
+        assert(bar.textContent.includes('Đang lưu'),'saving status: '+bar.textContent);
+        deliver({action:'save_result',payload:{tab_id:tab,ok:true,error_code:'',pending:false,version:3}});
+        assert(bar.textContent.includes('Đã lưu')&&!bar.classList.contains('error'),'saved status');
+        deliver({action:'save_result',payload:{tab_id:tab,ok:false,error_code:'NETWORK_ERROR'}});
+        assert(bar.classList.contains('error')&&bar.textContent.includes('Chưa lưu')&&!retry.classList.contains('hidden'),'error + retry');
+        testIPC.length=0;retry.click();
+        assert(saves().length===1,'retry sends save_note');
+        const img=new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true});
+        img.clipboardData.items.add(new File([new Uint8Array([1,2])],'a.png',{type:'image/png'}));
+        ed.firstChild.dispatchEvent(img);
+        assert(img.defaultPrevented&&!ed.querySelector('img'),'image paste allowed in M-VERSE tab');
+        deliver({action:'save_result',payload:{tab_id:tab,ok:false,error_code:'VERSION_CONFLICT'}});
+        assert(bar.classList.contains('error')&&bar.textContent.includes('sửa ở nơi khác'),'conflict bar');
+        testIPC.length=0;
+        ed.dispatchEvent(new InputEvent('input',{bubbles:true}));
+        await new Promise(r=>setTimeout(r,450));
+        assert(saves().length===0,'autosave after 409');
+        const realConfirm=window.confirm;
+        try {
+            window.confirm=()=>false;
+            document.querySelector('.tab-item[data-id="tab_a"]').click();
+            assert(!testIPC.some(m=>m.action==='switch_tab'),'left tab without confirm');
+            window.confirm=()=>true;
+            document.querySelector('.tab-item[data-id="tab_a"]').click();
+            assert(testIPC.some(m=>m.action==='switch_tab'&&m.payload.tab_id==='tab_a')&&saves().length===0,'leave after confirm');
+        } finally { window.confirm=realConfirm; }
         deliver(${localState});
-        assert(ed.contentEditable==='true'&&document.getElementById('mverse-bar').classList.contains('hidden'),'local editable again');`);
-    await test('M-VERSE load error keeps note read-only with visible error', `
-        window.__onMacIPCMessage({action:'init_state',payload:{tabs:[{id:'mv_${mvId}',title:'Việc'}],active_tab_id:'mv_${mvId}',source:'mverse',content_html:'',loading:false,load_error:'NETWORK_ERROR'}});
+        assert(ed.contentEditable==='true'&&bar.classList.contains('hidden'),'local editable again');`);
+    await test('M-VERSE load error keeps note read-only and never saves', `
+        window.__onMacIPCMessage({action:'init_state',payload:{tabs:[{id:'mv_${mvId}',title:'Việc'}],active_tab_id:'mv_${mvId}',source:'mverse',content_html:'<table class="note-table"><tbody><tr><td>ô</td></tr></tbody></table>',loading:false,load_error:'NETWORK_ERROR'}});
         const bar=document.getElementById('mverse-bar');
-        assert(ed.contentEditable==='false','editable after load error');
+        assert(ed.contentEditable==='false'&&!ed.querySelector('[contenteditable="true"]'),'editable after load error');
         assert(bar.classList.contains('error')&&bar.textContent.includes('Không kết nối'),'error bar: '+bar.textContent);
-        const ev=new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true});
-        ev.clipboardData.setData('text/plain','dán');
-        ed.dispatchEvent(ev);
-        assert(ev.defaultPrevented,'paste allowed in M-VERSE tab');
+        testIPC.length=0;
+        ed.dispatchEvent(new InputEvent('input',{bubbles:true}));
+        await new Promise(r=>setTimeout(r,450));
+        assert(!testIPC.some(m=>m.action==='save_note'),'saved after load error');
         window.__onMacIPCMessage(${localState});`);
     await test('M-VERSE list shows titles as text and opens a tab', `
         testIPC.length=0;

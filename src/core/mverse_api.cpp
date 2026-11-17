@@ -144,4 +144,80 @@ bool ParseNote(const nlohmann::json& data, Note& out) {
     return true;
 }
 
+nlohmann::json PatchRequest::Body() const {
+    nlohmann::json body = {{"version", version}};
+    if (content) body["content"] = *content;
+    if (title) body["title"] = *title;
+    return body;
+}
+
+bool SaveTracker::Loaded(const std::string& id, int64_t version) {
+    State& s = notes_[id];
+    if (s.in_flight) return false;
+    s = State{};
+    s.version = version;
+    return true;
+}
+
+SaveTracker::Queue SaveTracker::Set(const std::string& id, std::optional<std::string> State::*field,
+                                    const std::string& value) {
+    auto it = notes_.find(id);
+    if (it == notes_.end() || it->second.version < 1) return Queue::NotLoaded;
+    if (it->second.conflict) return Queue::Conflict;
+    it->second.*field = value;
+    return Queue::Ok;
+}
+
+SaveTracker::Queue SaveTracker::SetContent(const std::string& id, const std::string& content) {
+    return Set(id, &State::content, content);
+}
+
+SaveTracker::Queue SaveTracker::SetTitle(const std::string& id, const std::string& title) {
+    return Set(id, &State::title, title);
+}
+
+std::optional<PatchRequest> SaveTracker::TakeNext(const std::string& id) {
+    auto it = notes_.find(id);
+    if (it == notes_.end()) return std::nullopt;
+    State& s = it->second;
+    if (s.in_flight || s.conflict || s.version < 1 || (!s.content && !s.title)) return std::nullopt;
+    PatchRequest req{id, s.version, std::move(s.content), std::move(s.title)};
+    s.content.reset();
+    s.title.reset();
+    s.in_flight = true;
+    return req;
+}
+
+SaveTracker::Result SaveTracker::Finish(const PatchRequest& req, bool ok, const std::string& error_code,
+                                        int64_t new_version) {
+    State& s = notes_[req.note_id];
+    s.in_flight = false;
+    if (ok) {
+        s.version = new_version;
+        return (s.content || s.title) ? Result::SavedMorePending : Result::Saved;
+    }
+    if (error_code == "VERSION_CONFLICT") {
+        s.conflict = true;
+        s.content.reset();
+        s.title.reset();
+        return Result::Conflict;
+    }
+    // Giữ phần chưa lưu; bản sửa mới hơn (nếu có) thắng bản vừa gửi lỗi.
+    if (!s.content) s.content = req.content;
+    if (!s.title) s.title = req.title;
+    return Result::Failed;
+}
+
+bool SaveTracker::InFlight(const std::string& id) const {
+    auto it = notes_.find(id);
+    return it != notes_.end() && it->second.in_flight;
+}
+
+bool SaveTracker::HasUnsaved() const {
+    for (const auto& [id, s] : notes_) {
+        if (s.in_flight || s.conflict || s.content || s.title) return true;
+    }
+    return false;
+}
+
 }  // namespace mverse

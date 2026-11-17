@@ -96,6 +96,54 @@ void test_parse_notes() {
         R"({"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"T","content":"","version":0})"), n));
 }
 
+void test_save_tracker() {
+    const std::string id = "9b2a02a6-6a45-4331-bece-dcd8ab5aed11";
+    SaveTracker t;
+    ASSERT_TRUE(t.SetContent(id, "x") == SaveTracker::Queue::NotLoaded);  // chưa tải → không lưu (D8)
+    ASSERT_FALSE(t.HasUnsaved());
+    ASSERT_TRUE(t.Loaded(id, 3));
+    ASSERT_FALSE(t.TakeNext(id).has_value());  // không có gì để gửi
+
+    // Gộp: hai lần sửa trước khi gửi → một request, bản mới nhất.
+    t.SetContent(id, "a");
+    t.SetContent(id, "ab");
+    auto r1 = t.TakeNext(id);
+    ASSERT_TRUE(r1.has_value());
+    ASSERT_STR_EQ(r1->Body().dump().c_str(), R"({"content":"ab","version":3})");
+    ASSERT_TRUE(t.InFlight(id));
+    ASSERT_TRUE(t.HasUnsaved());
+
+    // Một request mỗi note: sửa trong lúc chờ thì xếp hàng.
+    t.SetContent(id, "abc");
+    t.SetTitle(id, "Tên");
+    ASSERT_FALSE(t.TakeNext(id).has_value());
+    ASSERT_FALSE(t.Loaded(id, 2));  // GET về muộn không ghi đè trạng thái khi đang gửi
+    ASSERT_TRUE(t.Finish(*r1, true, "", 4) == SaveTracker::Result::SavedMorePending);
+    auto r2 = t.TakeNext(id);
+    ASSERT_STR_EQ(r2->Body().dump().c_str(), R"({"content":"abc","title":"Tên","version":4})");
+
+    // Lỗi mạng: giữ lại để gửi lại; bản sửa mới hơn thắng.
+    t.SetContent(id, "abcd");
+    ASSERT_TRUE(t.Finish(*r2, false, "NETWORK_ERROR", 0) == SaveTracker::Result::Failed);
+    ASSERT_TRUE(t.HasUnsaved());
+    auto r3 = t.TakeNext(id);
+    ASSERT_STR_EQ(r3->Body().dump().c_str(), R"({"content":"abcd","title":"Tên","version":4})");
+    ASSERT_TRUE(t.Finish(*r3, true, "", 5) == SaveTracker::Result::Saved);
+    ASSERT_FALSE(t.HasUnsaved());
+
+    // 409: dừng lưu note đó tới khi tải lại.
+    t.SetContent(id, "z");
+    auto r4 = t.TakeNext(id);
+    ASSERT_TRUE(t.Finish(*r4, false, "VERSION_CONFLICT", 0) == SaveTracker::Result::Conflict);
+    ASSERT_TRUE(t.SetContent(id, "zz") == SaveTracker::Queue::Conflict);
+    ASSERT_FALSE(t.TakeNext(id).has_value());
+    ASSERT_TRUE(t.HasUnsaved());
+    ASSERT_TRUE(t.Loaded(id, 7));  // người dùng chọn tải lại
+    ASSERT_FALSE(t.HasUnsaved());
+    ASSERT_TRUE(t.SetContent(id, "mới") == SaveTracker::Queue::Ok);
+    ASSERT_EQ(static_cast<int>(t.TakeNext(id)->version), 7);
+}
+
 int main() {
     std::cout << "Running M-VERSE API Tests..." << std::endl;
     test_base_url();
@@ -103,5 +151,6 @@ int main() {
     test_parse_response();
     test_note_ids();
     test_parse_notes();
+    test_save_tracker();
     return test_framework_report();
 }

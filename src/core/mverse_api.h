@@ -2,6 +2,8 @@
 // Phần thuần (không mạng) của kết nối M-VERSE: kiểm tra URL/token, hiểu envelope trả về.
 // Transport WinHTTP nằm ở platform/mverse_http.*; token lưu DPAPI ở platform/secret_store.*.
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 #include "json/json.hpp"
@@ -46,5 +48,43 @@ struct Note {
     int64_t version{0};
 };
 bool ParseNote(const nlohmann::json& data, Note& out);
+
+// ===== Lưu note M-VERSE (B3.4) — chỉ dùng trên một thread (UI thread) =====
+// Mỗi note tối đa một PATCH đang gửi; sửa trong lúc chờ thì gộp, gửi bản mới nhất sau (B3 D5).
+// 409 → dừng lưu note đó tới khi tải lại (D7). Lỗi khác → giữ phần chưa lưu để gửi lại.
+struct PatchRequest {
+    std::string note_id;
+    int64_t version{0};
+    std::optional<std::string> content, title;
+    nlohmann::json Body() const;
+};
+
+class SaveTracker {
+public:
+    enum class Queue { Ok, NotLoaded, Conflict };
+    enum class Result { Saved, SavedMorePending, Conflict, Failed };
+
+    // Đã tải note từ máy chủ. Trả false (không đổi gì) khi đang có PATCH bay: nội dung GET có thể cũ hơn.
+    // Ngược lại xóa phần chưa lưu/xung đột cũ (người dùng đã chọn tải lại).
+    bool Loaded(const std::string& id, int64_t version);
+    Queue SetContent(const std::string& id, const std::string& content);
+    Queue SetTitle(const std::string& id, const std::string& title);
+    // Lấy request kế tiếp nếu note không có PATCH đang bay và còn phần chưa gửi.
+    std::optional<PatchRequest> TakeNext(const std::string& id);
+    Result Finish(const PatchRequest& req, bool ok, const std::string& error_code, int64_t new_version);
+    bool InFlight(const std::string& id) const;
+    // Có thay đổi chưa được máy chủ xác nhận (đang gửi, chờ gửi, lỗi, xung đột).
+    bool HasUnsaved() const;
+
+private:
+    struct State {
+        int64_t version{0};
+        bool in_flight{false};
+        bool conflict{false};
+        std::optional<std::string> content, title;
+    };
+    std::map<std::string, State> notes_;
+    Queue Set(const std::string& id, std::optional<std::string> State::*field, const std::string& value);
+};
 
 }  // namespace mverse

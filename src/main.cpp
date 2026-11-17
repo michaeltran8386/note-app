@@ -20,7 +20,7 @@
 #include <iomanip>
 #include <thread>
 #include <functional>
-#include <map>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -217,10 +217,44 @@ static void RunOnUi(std::function<void()> fn) {
 
 static bool IsMverseTab(const std::string& tab_id) { return tab_id.rfind("mv_", 0) == 0; }
 
-// Chỉ dùng trên UI thread. Phiên bản note M-VERSE đang mở (dùng cho PATCH ở B3.4); không lưu ra đĩa.
-static std::map<std::string, int64_t> g_mverse_versions;
+// Chỉ dùng trên UI thread. Version + hàng đợi lưu note M-VERSE trong RAM; không lưu ra đĩa.
+static mverse::SaveTracker g_mv_saves;
+// Note vừa GET xong trong lúc PATCH còn bay: tải lại sau khi lưu xong (nội dung GET có thể cũ).
+static std::set<std::string> g_mv_reload_after_save;
 // Tăng mỗi lần gửi init_state: phản hồi API về muộn cho tab cũ thì bỏ.
 static uint64_t g_view_seq = 0;
+void SendInitState();
+
+// Gửi PATCH kế tiếp của note (nếu có) trên thread nền; kết quả báo save_result (B3 D5, D6, D7).
+static void PumpMverseSave(const std::string& note_id) {
+    auto next = g_mv_saves.TakeNext(note_id);
+    if (!next) return;
+    std::thread([req = *next]() {
+        MverseConn conn;
+        mverse::ApiResult r;
+        if (!LoadMverseConn(conn)) {
+            r.error_code = "NOT_CONFIGURED";
+        } else {
+            r = mverse::Request(conn.base, conn.token, "PATCH", "/api/notes/" + req.note_id, req.Body().dump());
+        }
+        mverse::Note note;
+        bool ok = r.ok && mverse::ParseNote(r.data, note);
+        std::string err = ok ? "" : (r.ok ? "BAD_RESPONSE" : r.error_code);
+        RunOnUi([req, ok, err, note]() {
+            auto res = g_mv_saves.Finish(req, ok, err, note.version);
+            const std::string tab_id = mverse::TabIdForNote(req.note_id);
+            g_webview.PostWebMessage(IPCBridge::Serialize("save_result", {
+                {"tab_id", tab_id}, {"ok", ok}, {"error_code", err},
+                {"pending", res == mverse::SaveTracker::Result::SavedMorePending},
+                {"version", ok ? note.version : 0}}));
+            if (res == mverse::SaveTracker::Result::SavedMorePending) {
+                PumpMverseSave(req.note_id);
+            } else if (g_mv_reload_after_save.erase(req.note_id) && g_config.active_tab_id == tab_id) {
+                SendInitState();
+            }
+        });
+    }).detach();
+}
 
 static nlohmann::json TabsJson() {
     nlohmann::json arr = nlohmann::json::array();
@@ -257,7 +291,10 @@ static void SendMverseInitState(nlohmann::json payload) {
             if (!err.empty()) {
                 payload["load_error"] = err;
             } else {
-                g_mverse_versions[note_id] = note.version;
+                if (!g_mv_saves.Loaded(note_id, note.version)) {
+                    g_mv_reload_after_save.insert(note_id);  // giữ trạng thái "đang tải"
+                    return;
+                }
                 for (auto& tab : g_config.tabs) {
                     if (tab.first == tab_id && tab.second != note.title) {
                         tab.second = note.title;  // tiêu đề theo máy chủ
@@ -328,19 +365,25 @@ void HandleWebMessage(const std::string& raw_json) {
         SendInitState();
     } else if (msg.action == Actions::SAVE_NOTE || msg.action == "save_note") {
         std::string tab_id = msg.payload.value("tab_id", g_config.active_tab_id);
-        if (IsMverseTab(tab_id)) {
-            // B3.3 chỉ đọc; lưu qua API ở B3.4. Không bao giờ ghi note M-VERSE xuống notes/ (D2).
-            g_webview.PostWebMessage(IPCBridge::Serialize("save_result",
-                {{"tab_id", tab_id}, {"ok", false}, {"error_code", "MVERSE_READ_ONLY"}}));
-            return;
-        }
         std::string html = msg.payload.value("html", "");
-        
+
         std::string md = "";
         if (msg.payload.contains("markdown") && msg.payload["markdown"].is_string() && !msg.payload["markdown"].get<std::string>().empty()) {
             md = msg.payload["markdown"].get<std::string>();
         } else {
             md = MarkdownEngine::SerializeToMarkdown("", html);
+        }
+        if (IsMverseTab(tab_id)) {
+            // Note M-VERSE lưu qua PATCH, không bao giờ ghi xuống notes/ (D2). Chưa tải được → không lưu (D8).
+            std::string note_id = mverse::NoteIdFromTab(tab_id);
+            auto q = g_mv_saves.SetContent(note_id, md);
+            if (q != mverse::SaveTracker::Queue::Ok) {
+                g_webview.PostWebMessage(IPCBridge::Serialize("save_result", {{"tab_id", tab_id}, {"ok", false},
+                    {"error_code", q == mverse::SaveTracker::Queue::Conflict ? "VERSION_CONFLICT" : "NOT_LOADED"}}));
+                return;
+            }
+            PumpMverseSave(note_id);
+            return;
         }
         bool saved = StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", tab_id, md);
         // Báo kết quả để UI hiện lỗi khi không ghi được (trước đây thất bại im lặng).
@@ -369,7 +412,21 @@ void HandleWebMessage(const std::string& raw_json) {
     } else if (msg.action == Actions::RENAME_TAB || msg.action == "rename_tab") {
         std::string id = msg.payload.value("tab_id", "");
         std::string title = msg.payload.value("title", "");
-        if (!id.empty() && !title.empty() && !IsMverseTab(id)) {  // đổi tên note M-VERSE qua PATCH ở B3.4
+        if (IsMverseTab(id) && !title.empty()) {
+            // Đổi tên note M-VERSE = PATCH title; tên tab chỉ đổi khi đã xếp hàng lưu được.
+            std::string note_id = mverse::NoteIdFromTab(id);
+            auto q = g_mv_saves.SetTitle(note_id, title);
+            if (q != mverse::SaveTracker::Queue::Ok) {
+                g_webview.PostWebMessage(IPCBridge::Serialize("save_result", {{"tab_id", id}, {"ok", false},
+                    {"error_code", q == mverse::SaveTracker::Queue::Conflict ? "VERSION_CONFLICT" : "NOT_LOADED"}}));
+                return;
+            }
+            for (auto& tab : g_config.tabs) {
+                if (tab.first == id) tab.second = title;
+            }
+            StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            PumpMverseSave(note_id);
+        } else if (!id.empty() && !title.empty()) {
             for (auto& tab : g_config.tabs) {
                 if (tab.first == id) {
                     tab.second = title;
@@ -382,8 +439,7 @@ void HandleWebMessage(const std::string& raw_json) {
         std::string id = msg.payload.value("tab_id", "");
         if (!id.empty()) {
             if (IsMverseTab(id)) {
-                // Chỉ đóng tab; note vẫn còn trên M-VERSE (xóa thuộc B5).
-                g_mverse_versions.erase(mverse::NoteIdFromTab(id));
+                // Chỉ đóng tab; note vẫn còn trên M-VERSE (xóa thuộc B5). Lần lưu đang bay vẫn chạy nốt.
             } else {
                 StorageManager::DeleteNote(g_base_dir + "/notes", id);
                 ReminderManager::Instance().RemoveNoteReminders(id);
@@ -724,6 +780,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_CLOSE: {
+            // D11. shortcut: không thấy được 300 ms debounce còn nằm trong JS (gõ rồi đóng ngay), cần thì hỏi JS trước khi đóng.
+            if (g_mv_saves.HasUnsaved() &&
+                MessageBoxW(hwnd, L"Có note M-VERSE chưa lưu lên máy chủ (đang lưu, lỗi kết nối hoặc bị sửa ở nơi khác).\n\nThoát và bỏ các thay đổi đó?",
+                            L"NoteLocal", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+                return 0;
+            }
             RECT r;
             if (GetWindowRect(hwnd, &r)) {
                 g_config.window_x = r.left;

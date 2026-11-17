@@ -176,7 +176,9 @@
         } else if (action === "mverse_status") {
             updateMverseStatus(payload);
         } else if (action === "save_result") {
-            if (!payload.ok) {
+            if (isMverseTab(payload.tab_id)) {
+                handleMverseSaveResult(payload);
+            } else if (!payload.ok) {
                 showToast("⚠ Chưa lưu được ghi chú vào ổ đĩa! Hãy sao chép nội dung để tránh mất.", 8000);
             }
         } else if (action === "update_pin") {
@@ -411,15 +413,25 @@
     });
 
     // Tự động lưu ghi chú với debounce 300ms (hoàn toàn an toàn trước IME tiếng Việt)
-    // Tab M-VERSE ("mv_<uuid>"): nội dung chỉ từ API, B3.3 chỉ xem — không bao giờ gửi save_note (D2, D8).
+    // Tab M-VERSE ("mv_<uuid>"): nội dung chỉ từ API, native lưu bằng PATCH (B3.4).
+    // Chỉ lưu khi đã tải thành công và chưa xung đột (D7, D8).
     const isMverseTab = (id) => typeof id === "string" && id.startsWith("mv_");
+    let mvState = { loaded: false, conflict: false, unsaved: false };
+    const canSaveCurrent = () => !isMverseTab(currentTabId) || (mvState.loaded && !mvState.conflict);
+
+    // Rời tab M-VERSE còn thay đổi chưa lưu/xung đột: hỏi trước (mở lại sẽ tải bản trên máy chủ).
+    function confirmLeaveMverse(message) {
+        if (!isMverseTab(currentTabId) || !(mvState.unsaved || mvState.conflict)) return true;
+        return confirm(message || "Note M-VERSE này còn thay đổi CHƯA lưu lên máy chủ. Rời tab thì lần mở sau sẽ hiện bản trên máy chủ. Tiếp tục?");
+    }
 
     function flushCurrentSave() {
         if (saveTimeout) {
             clearTimeout(saveTimeout);
             saveTimeout = null;
         }
-        if (isMverseTab(currentTabId)) return;
+        if (!canSaveCurrent()) return;
+        if (isMverseTab(currentTabId)) setMverseBar("Đang lưu lên M-VERSE…", false);
         sendIPC("save_note", {
             tab_id: currentTabId,
             html: editor.innerHTML,
@@ -429,9 +441,11 @@
 
     function triggerSave() {
         if (isGlobalComposing) return;
-        if (isMverseTab(currentTabId)) return;
+        if (!canSaveCurrent()) return;
         if (saveTimeout) clearTimeout(saveTimeout);
         saveTimeout = setTimeout(function() {
+            saveTimeout = null;
+            if (isMverseTab(currentTabId)) setMverseBar("Đang lưu lên M-VERSE…", false);
             const md = serializeEditorToMarkdown();
             sendIPC("save_note", {
                 tab_id: currentTabId,
@@ -467,8 +481,8 @@
             });
 
             tabEl.addEventListener("dblclick", function() {
-                if (isMverseTab(tab.id)) {
-                    showToast("Đổi tên note M-VERSE sẽ có ở bản sau (hiện sửa trên Hub).", 3500);
+                if (isMverseTab(tab.id) && (tab.id !== currentTabId || !canSaveCurrent())) {
+                    showToast("Mở note M-VERSE (đã tải xong, không xung đột) rồi mới đổi tên.", 3500);
                     return;
                 }
                 openRenameModal(tab.id, tab.title);
@@ -485,6 +499,7 @@
 
     function switchTab(newTabId) {
         if (currentTabId === newTabId) return;
+        if (!confirmLeaveMverse()) return;
         hideImageResizer();
         flushCurrentSave();
 
@@ -495,7 +510,10 @@
     }
 
     function closeTab(tabId) {
+        if (tabId === currentTabId && !confirmLeaveMverse()) return;
         hideImageResizer();
+        // Note M-VERSE: gửi nốt lần sửa cuối trước khi đóng tab (đóng tab không xóa note trên máy chủ).
+        if (tabId === currentTabId && isMverseTab(tabId)) flushCurrentSave();
         if (saveTimeout) {
             clearTimeout(saveTimeout);
             saveTimeout = null;
@@ -1693,11 +1711,11 @@
             }
         }
 
-        // Note M-VERSE đang chỉ xem; ảnh cho note M-VERSE thuộc B4 (D10).
-        if (isMverseTab(currentTabId) && editor.contains(e.target)) {
+        // Ảnh local không mở được trên Hub/iPhone; ảnh cho note M-VERSE thuộc B4 (D10).
+        if (imageFile && isMverseTab(currentTabId) && editor.contains(e.target)) {
             e.preventDefault();
             e.stopPropagation();
-            showToast(imageFile ? "Ảnh cho note M-VERSE sẽ có ở bản sau (B4)." : "Note M-VERSE đang chỉ xem.", 3500);
+            showToast("Ảnh cho note M-VERSE sẽ có ở bản sau (B4).", 3500);
             return;
         }
 
@@ -2249,6 +2267,8 @@
         NOT_CONFIGURED: "Chưa kết nối M-VERSE (Cài đặt → M-VERSE).",
         NOT_FOUND: "Note không còn trên M-VERSE.",
         INVALID_TAB_ID: "Tab M-VERSE không hợp lệ.",
+        NOT_LOADED: "Note chưa tải xong từ máy chủ.",
+        VALIDATION_ERROR: "Máy chủ từ chối dữ liệu (tên 1–200 ký tự, nội dung tối đa 1 MiB).",
         SAVE_FAILED: "Không lưu được thông tin kết nối trên máy này.",
         REMOVE_FAILED: "Không xóa được thông tin kết nối.",
         BAD_RESPONSE: "Máy chủ trả về dữ liệu không đúng (sai địa chỉ?).",
@@ -2258,20 +2278,23 @@
         return MVERSE_ERRORS[code] || ("Lỗi: " + code);
     }
 
-    // ===== Note M-VERSE (B3.3): danh sách, mở, tạo; tab chỉ xem =====
+    // ===== Note M-VERSE (B3.3–B3.4): danh sách, mở, tạo, lưu qua native =====
     const mverseBar = document.getElementById("mverse-bar");
     const mverseBarText = document.getElementById("mverse-bar-text");
+    const btnMverseRetry = document.getElementById("btn-mverse-retry");
     const mverseNotesModal = document.getElementById("mverse-notes-modal");
     const mverseNotesList = document.getElementById("mverse-notes-list");
     const mverseNotesStatus = document.getElementById("mverse-notes-status");
 
-    function setMverseBar(text, isError) {
+    function setMverseBar(text, isError, showRetry) {
         mverseBar.classList.remove("hidden");
         mverseBar.classList.toggle("error", !!isError);
         mverseBarText.textContent = text;
+        btnMverseRetry.classList.toggle("hidden", !showRetry);
     }
 
     function showMverseLoading() {
+        mvState = { loaded: false, conflict: false, unsaved: false };
         editor.innerHTML = "";
         editor.contentEditable = "false";
         setMverseBar("Đang tải note từ M-VERSE…", false);
@@ -2279,16 +2302,38 @@
 
     function applyMverseView(p) {
         const mv = p.source === "mverse";
-        editor.contentEditable = mv ? "false" : "true";
+        mvState = { loaded: mv && !p.loading && !p.load_error, conflict: false, unsaved: false };
+        editor.contentEditable = (!mv || mvState.loaded) ? "true" : "false";
         if (!mv) {
             mverseBar.classList.add("hidden");
             return;
         }
-        // Ô bảng/khối tự đặt contenteditable=true; tắt hết để note chỉ xem.
-        editor.querySelectorAll('[contenteditable="true"]').forEach((el) => el.setAttribute("contenteditable", "false"));
+        if (!mvState.loaded) {
+            // Ô bảng/khối tự đặt contenteditable=true; tắt hết khi chưa tải được (không bao giờ lưu nội dung rỗng — D8).
+            editor.querySelectorAll('[contenteditable="true"]').forEach((el) => el.setAttribute("contenteditable", "false"));
+        }
         if (p.loading) setMverseBar("Đang tải note từ M-VERSE…", false);
         else if (p.load_error) setMverseBar("Không tải được note: " + mverseErrorText(p.load_error) + " Note đang chỉ đọc, không lưu gì.", true);
-        else setMverseBar("Note M-VERSE — chỉ xem trong bản này; sửa trên Hub rồi bấm Tải lại.", false);
+        else setMverseBar("Note M-VERSE — tự lưu lên máy chủ khi bạn gõ.", false);
+    }
+
+    // Kết quả lưu của native (chỉ báo "Đã lưu" khi máy chủ đã nhận — D6).
+    function handleMverseSaveResult(p) {
+        if (p.tab_id !== currentTabId) {
+            if (!p.ok) showToast("Một note M-VERSE ở tab khác chưa lưu được: " + mverseErrorText(p.error_code), 6000);
+            return;
+        }
+        if (p.ok) {
+            mvState.unsaved = false;
+            setMverseBar(p.pending ? "Đang lưu lên M-VERSE…" : "✓ Đã lưu lên M-VERSE.", false);
+        } else if (p.error_code === "VERSION_CONFLICT") {
+            mvState.conflict = true;
+            if (saveTimeout) { clearTimeout(saveTimeout); saveTimeout = null; }
+            setMverseBar("Note đã được sửa ở nơi khác (Hub/iPhone). Thay đổi ở đây CHƯA lưu và tự lưu đã dừng. Sao chép phần cần giữ rồi bấm Tải lại.", true);
+        } else {
+            mvState.unsaved = true;
+            setMverseBar("Chưa lưu: " + mverseErrorText(p.error_code) + " Nội dung vẫn còn ở đây.", true, true);
+        }
     }
 
     function formatMverseTime(iso) {
@@ -2322,6 +2367,7 @@
 
     function openMverseNote(noteId, title) {
         mverseNotesModal.classList.add("hidden");
+        if (!confirmLeaveMverse()) return;
         const tabId = "mv_" + noteId;
         hideImageResizer();
         flushCurrentSave();
@@ -2341,6 +2387,7 @@
     document.getElementById("btn-close-mverse-notes")?.addEventListener("click", () => mverseNotesModal.classList.add("hidden"));
     document.getElementById("btn-mverse-create")?.addEventListener("click", () => {
         mverseNotesModal.classList.add("hidden");
+        if (!confirmLeaveMverse()) return;
         hideImageResizer();
         flushCurrentSave();
         showToast("Đang tạo note M-VERSE…", 2500);
@@ -2348,8 +2395,13 @@
     });
     document.getElementById("btn-mverse-reload")?.addEventListener("click", () => {
         if (!isMverseTab(currentTabId)) return;
+        if (!confirmLeaveMverse("Tải lại sẽ BỎ các thay đổi chưa lưu ở đây và hiện bản trên máy chủ. Tiếp tục?")) return;
+        if (saveTimeout) { clearTimeout(saveTimeout); saveTimeout = null; }
         showMverseLoading();
         sendIPC("switch_tab", { tab_id: currentTabId });
+    });
+    btnMverseRetry?.addEventListener("click", () => {
+        if (isMverseTab(currentTabId)) flushCurrentSave();
     });
 
     function updateMverseStatus(p) {
