@@ -2283,6 +2283,8 @@
         TOO_LARGE: "Note lớn hơn 1 MiB.",
         BUSY: "Đang nhập một lượt khác, hãy chờ xong.",
         NOTHING_SELECTED: "Chưa chọn note local nào.",
+        ASSET_READ_FAILED: "Không đọc được một file ảnh của note; note chưa được tạo.",
+        ASSET_TOO_LARGE: "Có ảnh lớn hơn 10 MiB; note chưa được tạo.",
     };
 
     function mverseErrorText(code) {
@@ -2395,26 +2397,28 @@
         mverseNotesModal.classList.remove("hidden");
         sendIPC("mverse_list", {});
     });
-    // ===== Nhập note local lên M-VERSE (B4.2) — native đọc file và gửi; JS chỉ chọn và hiện kết quả =====
+    // ===== Nhập note local lên M-VERSE (B4.2–B4.3) — native đọc file/ảnh và gửi; JS chỉ chọn và hiện kết quả =====
     const mverseImportModal = document.getElementById("mverse-import-modal");
     const mverseImportList = document.getElementById("mverse-import-list");
     const mverseImportStatus = document.getElementById("mverse-import-status");
     const btnMverseImportRun = document.getElementById("btn-mverse-import-run");
     const IMPORT_LABELS = {
         ready: "",
-        needs_assets: "Có ảnh — chưa nhập được ở bản này.",
         imported: "✓ Đã nhập",
         already: "Đã nhập trước đó (không tạo bản mới)",
     };
 
-    function importStateText(status, errorCode) {
+    function importStateText(status, errorCode, images, missing) {
         if (status === "failed") return "Lỗi: " + mverseErrorText(errorCode);
-        return IMPORT_LABELS[status] ?? status;
+        if (status === "ready") return images ? images + " ảnh" : "";
+        const text = IMPORT_LABELS[status] ?? status;
+        // Ảnh không còn file trên máy: note vẫn nhập, chỗ ảnh đó giữ đường dẫn cũ (không hiện được trên Hub).
+        return missing ? text + " — thiếu " + missing + " ảnh trên máy này" : text;
     }
 
-    function setImportRowState(row, status, errorCode, noteId) {
+    function setImportRowState(row, status, errorCode, noteId, missing) {
         const state = row.querySelector(".mverse-import-state");
-        state.textContent = importStateText(status, errorCode);
+        state.textContent = importStateText(status, errorCode, Number(row.dataset.images || 0), missing || 0);
         state.classList.toggle("error", status === "failed");
         row.querySelector(".mverse-import-open")?.remove();
         if ((status === "imported" || status === "already") && noteId) {
@@ -2440,6 +2444,7 @@
             row.className = "search-result-item mverse-import-row";
             row.dataset.tabId = item.tab_id;
             row.dataset.title = item.title;
+            row.dataset.images = String(item.images || 0);
             const label = document.createElement("label");
             const cb = document.createElement("input");
             cb.type = "checkbox";
@@ -2461,7 +2466,7 @@
 
     function handleImportResult(p) {
         const row = importRow(p.tab_id);
-        if (row) setImportRowState(row, p.status, p.error_code, p.note_id);
+        if (row) setImportRowState(row, p.status, p.error_code, p.note_id, p.missing_images);
     }
 
     function handleImportDone(p) {

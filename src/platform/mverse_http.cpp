@@ -25,14 +25,16 @@ struct Handle {
 }  // namespace
 
 ApiResult Request(const BaseUrl& base, const std::string& token, const std::string& method,
-                  const std::string& path_and_query, const std::string& json_body) {
+                  const std::string& path_and_query, const std::string& json_body, const std::string& content_type) {
     const size_t kMaxBody = 4 * 1024 * 1024;
     bool loopback = base.host == "127.0.0.1" || base.host == "localhost" || base.host == "::1";
     // Loopback không đi qua proxy hệ thống.
     Handle session(WinHttpOpen(L"NoteLocal/1.0", loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.h) return ParseResponse(0, "");
-    WinHttpSetTimeouts(session.h, 5000, 5000, 5000, 10000);
+    // Body lớn (ảnh tới 10 MiB qua Tailscale) cần thời gian gửi dài hơn.
+    const int send_ms = json_body.size() > 64 * 1024 ? 60000 : 5000;
+    WinHttpSetTimeouts(session.h, 5000, 5000, send_ms, send_ms > 5000 ? 60000 : 10000);
 
     std::string host = base.host.find(':') != std::string::npos ? "[" + base.host + "]" : base.host;  // IPv6 literal
     Handle connect(WinHttpConnect(session.h, Widen(host).c_str(), static_cast<INTERNET_PORT>(base.port), 0));
@@ -47,7 +49,7 @@ ApiResult Request(const BaseUrl& base, const std::string& token, const std::stri
     WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
 
     std::wstring headers = L"Accept: application/json\r\nAuthorization: Bearer " + Widen(token) + L"\r\n";
-    if (!json_body.empty()) headers += L"Content-Type: application/json; charset=utf-8\r\n";
+    if (!json_body.empty()) headers += L"Content-Type: " + Widen(content_type) + L"\r\n";
 
     BOOL sent = WinHttpSendRequest(request.h, headers.c_str(), static_cast<DWORD>(headers.size()),
                                    json_body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(json_body.data()),

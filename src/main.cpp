@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 #include "core/storage_manager.h"
@@ -577,7 +578,7 @@ void HandleWebMessage(const std::string& raw_json) {
             RunOnUi([note]() { OpenMverseTab(note.id, note.title); });
         }).detach();
     } else if (msg.action == "mverse_import_list") {
-        // B4.2: chỉ tab local; đọc file note ở thread nền, chỉ đọc (không ghi notes/, assets/, config.json).
+        // B4.2–B4.3: chỉ tab local; đọc file note ở thread nền, chỉ đọc (không ghi notes/, assets/, config.json).
         std::vector<std::pair<std::string, std::string>> tabs;
         for (const auto& tab : g_config.tabs) {
             if (tab.first.rfind("tab_", 0) == 0) tabs.push_back(tab);
@@ -585,10 +586,12 @@ void HandleWebMessage(const std::string& raw_json) {
         std::thread([tabs, notes_dir = g_base_dir + "/notes"]() {
             nlohmann::json items = nlohmann::json::array();
             for (const auto& tab : tabs) {
-                auto check = mverse::CheckImportable(tab.first, StorageManager::LoadNoteMarkdown(notes_dir, tab.first));
+                std::string md = StorageManager::LoadNoteMarkdown(notes_dir, tab.first);
+                auto check = mverse::CheckImportable(tab.first, md);
                 items.push_back({{"tab_id", tab.first}, {"title", tab.second},
                                  {"status", check ? mverse::ImportStatusName(check->status) : "ready"},
-                                 {"error_code", check ? check->error_code : ""}});
+                                 {"error_code", check ? check->error_code : ""},
+                                 {"images", static_cast<int>(mverse::FindAssetRefs(md).size())}});
             }
             PostWebMessageSafe(IPCBridge::Serialize("mverse_import_list_result", {{"items", items}}));
         }).detach();
@@ -609,20 +612,40 @@ void HandleWebMessage(const std::string& raw_json) {
             PostWebMessageSafe(IPCBridge::Serialize("mverse_import_done",
                 {{"ok", false}, {"error_code", picked.empty() ? "NOTHING_SELECTED" : "BUSY"}}));
         } else {
-            std::thread([picked, notes_dir = g_base_dir + "/notes"]() {
+            std::thread([picked, notes_dir = g_base_dir + "/notes", assets_dir = g_base_dir + "/assets"]() {
                 MverseConn conn;
                 bool configured = LoadMverseConn(conn);
+                // Tên ảnh đã qua FindAssetRefs (img_<số>_<số>.<đuôi>) nên không thể thoát khỏi assets/.
+                auto read_asset = [&assets_dir](const std::string& name) {
+                    mverse::AssetFile f;
+                    std::error_code ec;
+                    fs::path p = fs::u8path(assets_dir) / name;
+                    auto st = fs::symlink_status(p, ec);
+                    if (ec || st.type() == fs::file_type::not_found) return f;  // ảnh thiếu
+                    if (st.type() != fs::file_type::regular) { f.error_code = "ASSET_READ_FAILED"; return f; }
+                    auto size = fs::file_size(p, ec);
+                    if (ec) { f.error_code = "ASSET_READ_FAILED"; return f; }
+                    if (size > mverse::kMaxAssetBytes) { f.error_code = "ASSET_TOO_LARGE"; return f; }
+                    std::ifstream in(p, std::ios::binary);
+                    f.bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                    if (!in.good() && !in.eof()) { f.error_code = "ASSET_READ_FAILED"; return f; }
+                    f.found = true;
+                    return f;
+                };
+                auto upload = [&conn](const std::string& mime, const std::string& bytes) {
+                    return mverse::Request(conn.base, conn.token, "POST", "/api/assets", bytes, mime);
+                };
+                auto create = [&conn](const std::string& body) {
+                    return mverse::Request(conn.base, conn.token, "POST", "/api/notes", body);
+                };
                 for (const auto& tab : picked) {
                     if (!configured) break;
-                    std::string md = StorageManager::LoadNoteMarkdown(notes_dir, tab.first);
-                    auto outcome = mverse::CheckImportable(tab.first, md);
-                    if (!outcome) {
-                        auto body = mverse::ImportBody(tab.first, mverse::ImportTitle(tab.second), md).dump();
-                        outcome = mverse::ParseImportResult(mverse::Request(conn.base, conn.token, "POST", "/api/notes", body));
-                    }
+                    auto outcome = mverse::ImportNote(tab.first, tab.second,
+                        StorageManager::LoadNoteMarkdown(notes_dir, tab.first), read_asset, upload, create);
                     PostWebMessageSafe(IPCBridge::Serialize("mverse_import_result", {
-                        {"tab_id", tab.first}, {"status", mverse::ImportStatusName(outcome->status)},
-                        {"note_id", outcome->note_id}, {"error_code", outcome->error_code}}));
+                        {"tab_id", tab.first}, {"status", mverse::ImportStatusName(outcome.status)},
+                        {"note_id", outcome.note_id}, {"error_code", outcome.error_code},
+                        {"missing_images", outcome.missing_images}}));
                 }
                 g_importing = false;
                 PostWebMessageSafe(IPCBridge::Serialize("mverse_import_done",

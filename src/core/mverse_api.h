@@ -2,6 +2,7 @@
 // Phần thuần (không mạng) của kết nối M-VERSE: kiểm tra URL/token, hiểu envelope trả về.
 // Transport WinHTTP nằm ở platform/mverse_http.*; token lưu DPAPI ở platform/secret_store.*.
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -88,18 +89,17 @@ private:
     Queue Set(const std::string& id, std::optional<std::string> State::*field, const std::string& value);
 };
 
-// ===== Nhập note local lên M-VERSE (B4.2) — thuần, không đọc file, không mạng =====
-// shortcut: mọi chuỗi "assets/" bị coi là ảnh local (thà chặn nhầm còn hơn gửi note có ảnh hỏng); B4.3 nhận diện chính xác khi tải ảnh.
-bool HasLocalAssetRef(const std::string& content);
+// ===== Nhập note local lên M-VERSE (B4.2–B4.3) — thuần, không đọc file, không mạng =====
 bool IsValidUtf8(const std::string& s);
 // Tiêu đề hợp lệ cho backend: bỏ khoảng trắng đầu/cuối, tối đa 200 ký tự; rỗng/lỗi mã hóa → "Ghi chú NoteLocal".
 std::string ImportTitle(const std::string& tab_title);
 
-enum class ImportStatus { Imported, Already, NeedsAssets, Failed };
+enum class ImportStatus { Imported, Already, Failed };
 struct ImportOutcome {
     ImportStatus status{ImportStatus::Failed};
     std::string note_id;     // Imported/Already (rỗng nếu máy chủ trả id lạ)
-    std::string error_code;  // Failed: INVALID_TAB / INVALID_UTF8 / TOO_LARGE / lỗi API
+    std::string error_code;  // Failed: INVALID_TAB / INVALID_UTF8 / TOO_LARGE / ASSET_* / lỗi API
+    int missing_images{0};   // ảnh được tham chiếu nhưng không có file: giữ nguyên đường dẫn cũ
 };
 const char* ImportStatusName(ImportStatus s);
 // nullopt: gửi được. Ngược lại: kết quả cuối, không gửi gì lên máy chủ.
@@ -107,5 +107,24 @@ std::optional<ImportOutcome> CheckImportable(const std::string& tab_id, const st
 // content gửi nguyên byte; source chống nhập trùng ở backend (B4.1).
 nlohmann::json ImportBody(const std::string& tab_id, const std::string& title, const std::string& content);
 ImportOutcome ParseImportResult(const ApiResult& r);
+
+// Ảnh NoteLocal trong note (B4 E6): chỉ "assets/img_<số>_<số>.<jpg|jpeg|png|gif|webp>" nằm trong "(…)" (Markdown)
+// hoặc trong thuộc tính "…"/'…' (khối cột/bảng HTML), kể cả dạng "https://notelocal.app/assets/…". Tên không trùng, theo thứ tự.
+std::vector<std::string> FindAssetRefs(const std::string& content);
+std::string AssetMime(const std::string& name);  // "" nếu đuôi không hỗ trợ
+// Đổi đúng các tham chiếu FindAssetRefs có id trong `ids` thành "/api/assets/<id>"; mọi byte khác giữ nguyên.
+std::string RewriteAssetRefs(const std::string& content, const std::map<std::string, std::string>& ids);
+
+constexpr size_t kMaxAssetBytes = 10 * 1024 * 1024;
+struct AssetFile {
+    bool found{false};       // false + error_code rỗng: không có file (ảnh thiếu)
+    std::string bytes;
+    std::string error_code;  // đọc lỗi → không tạo note
+};
+// Một note: tải mọi ảnh trước, đổi tham chiếu, rồi mới tạo note (E7). Ảnh lỗi → không tạo note.
+ImportOutcome ImportNote(const std::string& tab_id, const std::string& tab_title, const std::string& content,
+                         const std::function<AssetFile(const std::string& name)>& read_asset,
+                         const std::function<ApiResult(const std::string& mime, const std::string& bytes)>& upload,
+                         const std::function<ApiResult(const std::string& body)>& create_note);
 
 }  // namespace mverse

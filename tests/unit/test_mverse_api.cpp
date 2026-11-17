@@ -1,7 +1,9 @@
 #include "test_framework.h"
 #include "core/mverse_api.h"
 #include <iostream>
+#include <map>
 #include <string>
+#include <vector>
 
 using namespace mverse;
 
@@ -146,11 +148,6 @@ void test_save_tracker() {
 }
 
 void test_import_checks() {
-    // shortcut B4.2: mọi "assets/" coi là ảnh local → chưa gửi (B4.3 mới tải ảnh).
-    ASSERT_TRUE(HasLocalAssetRef("a\n![image|50%](assets/img_1_2.jpg)\n"));
-    ASSERT_TRUE(HasLocalAssetRef("<div class=\"block-columns\"><img src=\"https://notelocal.app/assets/img_1_2.jpg\" data-asset-src=\"assets/img_1_2.jpg\"></div>"));
-    ASSERT_FALSE(HasLocalAssetRef("chỉ có chữ, [link](https://vi.wikipedia.org) và ![x](data:image/png;base64,AAAA)"));
-
     ASSERT_TRUE(IsValidUtf8("Tiếng Việt 👨‍👩‍👧"));
     ASSERT_TRUE(IsValidUtf8(""));
     ASSERT_FALSE(IsValidUtf8("\xC3"));              // cụt
@@ -170,7 +167,7 @@ void test_import_checks() {
 
     ASSERT_FALSE(CheckImportable("tab_1731800000000", "chữ").has_value());
     ASSERT_FALSE(CheckImportable("tab_1", "").has_value());
-    ASSERT_TRUE(CheckImportable("tab_1", "![image](assets/img_1_2.jpg)")->status == ImportStatus::NeedsAssets);
+    ASSERT_FALSE(CheckImportable("tab_1", "![image](assets/img_1_2.jpg)").has_value());  // B4.3: có ảnh vẫn nhập
     ASSERT_STR_EQ(CheckImportable("mv_9b2a02a6-6a45-4331-bece-dcd8ab5aed11", "x")->error_code.c_str(), "INVALID_TAB");
     ASSERT_STR_EQ(CheckImportable("tab_../x", "x")->error_code.c_str(), "INVALID_TAB");
     ASSERT_STR_EQ(CheckImportable("tab_1", "\xC3")->error_code.c_str(), "INVALID_UTF8");
@@ -204,7 +201,122 @@ void test_import_results() {
     ASSERT_STR_EQ(net.error_code.c_str(), "NETWORK_ERROR");
     auto broken = ParseImportResult(ParseResponse(200, R"({"code":"OK","data":{"id":"x"}})"));
     ASSERT_STR_EQ(broken.error_code.c_str(), "BAD_RESPONSE");
-    ASSERT_STR_EQ(ImportStatusName(ImportStatus::NeedsAssets), "needs_assets");
+    ASSERT_STR_EQ(ImportStatusName(ImportStatus::Already), "already");
+}
+
+static const char* kCols =
+    "<div class=\"block-columns\"><div class=\"block-col\"><p class=\"image-wrapper\">"
+    "<img src=\"https://notelocal.app/assets/img_1731800000000_1234.png\" data-asset-src=\"assets/img_1731800000000_1234.png\""
+    " style=\"width: 50%;\" class=\"note-image\"></p></div></div>";
+
+void test_asset_refs() {
+    const std::string md = std::string("Ảnh\n![image|50%](assets/img_1731800000000_1234.png)\n") + kCols +
+        "\n![image](assets/img_2_3.jpg)\n"
+        "chữ assets/img_9_9.png không phải ảnh\n"            // không nằm trong ( ) hay " "
+        "![x](assets/khac.png)\n"                             // tên không theo mẫu NoteLocal
+        "![x](assets/img_4_5.svg)\n"                          // đuôi không hỗ trợ
+        "![x](assets/../img_6_7.png)\n"
+        "![x](https://example.com/assets/img_8_8.png)\n"      // ảnh web
+        "![x](/api/assets/9b2a02a6-6a45-4331-bece-dcd8ab5aed11)\n";
+    auto refs = FindAssetRefs(md);
+    ASSERT_EQ(static_cast<int>(refs.size()), 2);
+    ASSERT_STR_EQ(refs[0].c_str(), "img_1731800000000_1234.png");
+    ASSERT_STR_EQ(refs[1].c_str(), "img_2_3.jpg");
+    ASSERT_STR_EQ(AssetMime("img_1_2.jpg").c_str(), "image/jpeg");
+    ASSERT_STR_EQ(AssetMime("img_1_2.jpeg").c_str(), "image/jpeg");
+    ASSERT_STR_EQ(AssetMime("img_1_2.webp").c_str(), "image/webp");
+    ASSERT_STR_EQ(AssetMime("img_1_2.svg").c_str(), "");
+
+    const std::string a = "11111111-1111-4111-8111-111111111111";
+    std::string out = RewriteAssetRefs(md, {{"img_1731800000000_1234.png", a}});
+    std::string want = md;
+    for (const char* from : {"(assets/img_1731800000000_1234.png)", "\"https://notelocal.app/assets/img_1731800000000_1234.png\"",
+                             "\"assets/img_1731800000000_1234.png\""}) {
+        std::string f = from;
+        std::string t = std::string(1, f.front()) + "/api/assets/" + a + std::string(1, f.back());
+        want.replace(want.find(f), f.size(), t);
+    }
+    ASSERT_STR_EQ(out.c_str(), want.c_str());  // ảnh không có id (thiếu file) và mọi thứ khác giữ nguyên byte
+}
+
+struct FakeServer {
+    std::map<std::string, AssetFile> files;
+    std::vector<std::string> uploads, bodies;
+    ApiResult upload_reply, create_reply;
+    int next_id = 1;
+
+    ImportOutcome Run(const std::string& content) {
+        return ImportNote("tab_1", "  Tên ", content,
+            [&](const std::string& name) { return files.count(name) ? files[name] : AssetFile{}; },
+            [&](const std::string& mime, const std::string& bytes) {
+                uploads.push_back(mime + ":" + bytes);
+                if (!upload_reply.error_code.empty()) return upload_reply;
+                std::string id = "11111111-1111-4111-8111-11111111111" + std::to_string(next_id++);
+                return ParseResponse(200, R"({"code":"OK","data":{"asset":{"id":")" + id + R"("},"created":true}})");
+            },
+            [&](const std::string& body) { bodies.push_back(body); return create_reply; });
+    }
+};
+
+void test_import_note() {
+    const std::string note_ok = R"({"code":"OK","data":{"id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11","title":"T","content":"","version":1}})";
+    const std::string md = "![image|50%](assets/img_1_1.png)\n![image](assets/img_2_2.jpg)\n![image](assets/img_3_3.png)\n";
+
+    FakeServer ok;
+    ok.files["img_1_1.png"] = {true, "PNG1", ""};
+    ok.files["img_2_2.jpg"] = {true, "JPG2", ""};  // img_3_3.png: thiếu file
+    ok.create_reply = ParseResponse(200, note_ok);
+    auto r = ok.Run(md);
+    ASSERT_TRUE(r.status == ImportStatus::Imported);
+    ASSERT_EQ(r.missing_images, 1);
+    ASSERT_EQ(static_cast<int>(ok.uploads.size()), 2);
+    ASSERT_STR_EQ(ok.uploads[0].c_str(), "image/png:PNG1");
+    ASSERT_STR_EQ(ok.uploads[1].c_str(), "image/jpeg:JPG2");
+    auto body = nlohmann::json::parse(ok.bodies.at(0));
+    ASSERT_STR_EQ(body["content"].get<std::string>().c_str(),
+        "![image|50%](/api/assets/11111111-1111-4111-8111-111111111111)\n"
+        "![image](/api/assets/11111111-1111-4111-8111-111111111112)\n![image](assets/img_3_3.png)\n");
+    ASSERT_STR_EQ(body["title"].get<std::string>().c_str(), "Tên");
+    ASSERT_STR_EQ(body["source"]["ref"].get<std::string>().c_str(), "tab_1");
+
+    // Ảnh dùng hai lần (cột: src + data-asset-src) chỉ tải một lần.
+    FakeServer cols;
+    cols.files["img_1731800000000_1234.png"] = {true, "P", ""};
+    cols.create_reply = ParseResponse(200, note_ok);
+    ASSERT_TRUE(cols.Run(kCols).status == ImportStatus::Imported);
+    ASSERT_EQ(static_cast<int>(cols.uploads.size()), 1);
+    ASSERT_TRUE(cols.bodies.at(0).find("notelocal.app") == std::string::npos);
+
+    // Tải ảnh lỗi → không tạo note (E7).
+    FakeServer up;
+    up.files["img_1_1.png"] = {true, "x", ""};
+    up.upload_reply = ParseResponse(422, R"({"code":"VALIDATION_ERROR","data":null})");
+    auto f = up.Run(md);
+    ASSERT_TRUE(f.status == ImportStatus::Failed);
+    ASSERT_STR_EQ(f.error_code.c_str(), "VALIDATION_ERROR");
+    ASSERT_TRUE(up.bodies.empty());
+
+    FakeServer rd;
+    rd.files["img_1_1.png"] = {false, "", "ASSET_READ_FAILED"};
+    ASSERT_STR_EQ(rd.Run(md).error_code.c_str(), "ASSET_READ_FAILED");
+    ASSERT_TRUE(rd.uploads.empty() && rd.bodies.empty());
+
+    FakeServer big;
+    big.files["img_1_1.png"] = {true, std::string(10 * 1024 * 1024 + 1, 'x'), ""};
+    ASSERT_STR_EQ(big.Run(md).error_code.c_str(), "ASSET_TOO_LARGE");
+    ASSERT_TRUE(big.uploads.empty() && big.bodies.empty());
+
+    // Nhập lại: máy chủ báo đã nhập; ảnh trùng được backend dùng lại (SHA-256).
+    FakeServer dup;
+    dup.create_reply = ParseResponse(409, R"({"code":"ALREADY_IMPORTED","data":null,"details":[{"note_id":"9b2a02a6-6a45-4331-bece-dcd8ab5aed11"}]})");
+    auto d = dup.Run("chữ");
+    ASSERT_TRUE(d.status == ImportStatus::Already);
+    ASSERT_STR_EQ(d.note_id.c_str(), "9b2a02a6-6a45-4331-bece-dcd8ab5aed11");
+
+    FakeServer badtab;
+    auto t = ImportNote("mv_x", "T", "x", [](const std::string&) { return AssetFile{}; },
+        [](const std::string&, const std::string&) { return ApiResult{}; }, [](const std::string&) { return ApiResult{}; });
+    ASSERT_STR_EQ(t.error_code.c_str(), "INVALID_TAB");
 }
 
 int main() {
@@ -217,5 +329,7 @@ int main() {
     test_save_tracker();
     test_import_checks();
     test_import_results();
+    test_asset_refs();
+    test_import_note();
     return test_framework_report();
 }

@@ -1,4 +1,5 @@
 #include "core/mverse_api.h"
+#include <algorithm>
 #include <cctype>
 
 namespace mverse {
@@ -222,8 +223,6 @@ bool SaveTracker::HasUnsaved() const {
 }
 
 
-bool HasLocalAssetRef(const std::string& content) { return content.find("assets/") != std::string::npos; }
-
 bool IsValidUtf8(const std::string& s) {
     size_t i = 0;
     while (i < s.size()) {
@@ -267,7 +266,6 @@ const char* ImportStatusName(ImportStatus s) {
     switch (s) {
         case ImportStatus::Imported: return "imported";
         case ImportStatus::Already: return "already";
-        case ImportStatus::NeedsAssets: return "needs_assets";
         default: return "failed";
     }
 }
@@ -279,7 +277,6 @@ std::optional<ImportOutcome> CheckImportable(const std::string& tab_id, const st
     if (!tab_ok) o.error_code = "INVALID_TAB";
     else if (content.size() > 1024 * 1024) o.error_code = "TOO_LARGE";
     else if (!IsValidUtf8(content)) o.error_code = "INVALID_UTF8";
-    else if (HasLocalAssetRef(content)) o.status = ImportStatus::NeedsAssets;
     else return std::nullopt;
     return o;
 }
@@ -309,6 +306,95 @@ ImportOutcome ParseImportResult(const ApiResult& r) {
         return o;
     }
     o.error_code = r.error_code;
+    return o;
+}
+
+
+std::string AssetMime(const std::string& name) {
+    size_t dot = name.rfind('.');
+    std::string ext = dot == std::string::npos ? "" : name.substr(dot + 1);
+    if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+    if (ext == "png" || ext == "gif" || ext == "webp") return "image/" + ext;
+    return "";
+}
+
+namespace {
+struct RefSpan {
+    size_t start, end;  // [start, end) bị thay, không gồm dấu bao
+    std::string name;
+};
+
+// Duyệt mọi "assets/img_…" có dấu bao hợp lệ ở hai đầu.
+std::vector<RefSpan> ScanAssetRefs(const std::string& s) {
+    static const std::string kHost = "https://notelocal.app/";
+    std::vector<RefSpan> out;
+    for (size_t p = s.find("assets/img_"); p != std::string::npos; p = s.find("assets/img_", p + 1)) {
+        size_t start = p;
+        if (start >= kHost.size() && s.compare(start - kHost.size(), kHost.size(), kHost) == 0) start -= kHost.size();
+        if (start == 0) continue;
+        char open = s[start - 1];
+        char close = open == '(' ? ')' : open;
+        if (open != '(' && open != '"' && open != '\'') continue;
+        size_t i = p + 11;  // sau "assets/img_"
+        auto digits = [&]() { size_t b = i; while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i; return i > b; };
+        if (!digits() || i >= s.size() || s[i++] != '_' || !digits() || i >= s.size() || s[i++] != '.') continue;
+        size_t ext_b = i;
+        while (i < s.size() && s[i] >= 'a' && s[i] <= 'z') ++i;
+        if (i >= s.size() || s[i] != close || i == ext_b) continue;
+        std::string name = s.substr(p + 7, i - p - 7);
+        if (AssetMime(name).empty()) continue;
+        out.push_back({start, i, name});
+    }
+    return out;
+}
+}  // namespace
+
+std::vector<std::string> FindAssetRefs(const std::string& content) {
+    std::vector<std::string> names;
+    for (const auto& r : ScanAssetRefs(content)) {
+        if (std::find(names.begin(), names.end(), r.name) == names.end()) names.push_back(r.name);
+    }
+    return names;
+}
+
+std::string RewriteAssetRefs(const std::string& content, const std::map<std::string, std::string>& ids) {
+    std::string out;
+    size_t last = 0;
+    for (const auto& r : ScanAssetRefs(content)) {
+        auto it = ids.find(r.name);
+        if (it == ids.end()) continue;
+        out.append(content, last, r.start - last);
+        out += "/api/assets/" + it->second;
+        last = r.end;
+    }
+    out.append(content, last, std::string::npos);
+    return out;
+}
+
+ImportOutcome ImportNote(const std::string& tab_id, const std::string& tab_title, const std::string& content,
+                         const std::function<AssetFile(const std::string& name)>& read_asset,
+                         const std::function<ApiResult(const std::string& mime, const std::string& bytes)>& upload,
+                         const std::function<ApiResult(const std::string& body)>& create_note) {
+    if (auto pre = CheckImportable(tab_id, content)) return *pre;
+    ImportOutcome fail;
+    std::map<std::string, std::string> ids;
+    int missing = 0;
+    for (const auto& name : FindAssetRefs(content)) {
+        AssetFile f = read_asset(name);
+        if (!f.error_code.empty()) { fail.error_code = f.error_code; return fail; }
+        if (!f.found) { ++missing; continue; }
+        if (f.bytes.size() > kMaxAssetBytes) { fail.error_code = "ASSET_TOO_LARGE"; return fail; }
+        ApiResult r = upload(AssetMime(name), f.bytes);
+        std::string id;
+        bool ok = r.ok && r.data.is_object() && r.data.contains("asset") && r.data["asset"].is_object() &&
+                  Str(r.data["asset"], "id", id) && IsNoteId(id);
+        if (!ok) { fail.error_code = r.ok ? "BAD_RESPONSE" : r.error_code; return fail; }
+        ids[name] = id;
+    }
+    std::string rewritten = RewriteAssetRefs(content, ids);
+    if (rewritten.size() > 1024 * 1024) { fail.error_code = "TOO_LARGE"; return fail; }
+    ImportOutcome o = ParseImportResult(create_note(ImportBody(tab_id, ImportTitle(tab_title), rewritten).dump()));
+    o.missing_images = missing;
     return o;
 }
 

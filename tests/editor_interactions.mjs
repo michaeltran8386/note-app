@@ -176,7 +176,7 @@ try {
         window.__onMacIPCMessage({action:'mverse_list_result',payload:{ok:false,error_code:'NOT_CONFIGURED',items:[]}});
         assert(document.getElementById('mverse-notes-status').textContent.includes('Chưa kết nối'),'not configured text');
         window.__onMacIPCMessage(${localState});`);
-    // B4.2: nhập note local — chỉ gửi note đã chọn và sẵn sàng; tên hiện dạng chữ; kết quả từng note.
+    // B4.2–B4.3: nhập note local — chỉ gửi note đã chọn; tên hiện dạng chữ; kết quả từng note, số ảnh và ảnh thiếu.
     await test('M-VERSE import sends only chosen ready notes and shows results', `
         window.__onMacIPCMessage(${localState});
         testIPC.length=0;
@@ -189,25 +189,30 @@ try {
         assert(flushIdx>=0&&listIdx>flushIdx,'flush before list: '+JSON.stringify(testIPC.map(m=>m.action)));
         window.__onMacIPCMessage({action:'mverse_import_list_result',payload:{items:[
             {tab_id:'tab_a',title:'<img src=x onerror=alert(1)>',status:'ready',error_code:''},
-            {tab_id:'tab_b',title:'Có ảnh',status:'needs_assets',error_code:''},
-            {tab_id:'tab_c',title:'C',status:'ready',error_code:''}]}});
+            {tab_id:'tab_b',title:'Có ảnh',status:'ready',error_code:'',images:2},
+            {tab_id:'tab_c',title:'C',status:'ready',error_code:''},
+            {tab_id:'tab_d',title:'Hỏng',status:'failed',error_code:'INVALID_UTF8',images:0}]}});
         const rows=[...document.querySelectorAll('#mverse-import-list .mverse-import-row')];
-        assert(rows.length===3,'rows');
+        assert(rows.length===4,'rows');
         assert(!rows[0].querySelector('img')&&rows[0].textContent.includes('<img'),'title not text');
-        assert(rows[1].querySelector('input').disabled&&rows[1].textContent.includes('Có ảnh —'),'needs_assets selectable');
+        assert(!rows[1].querySelector('input').disabled&&rows[1].textContent.includes('2 ảnh'),'image note not selectable');
+        assert(rows[3].textContent.includes('hỏng mã hóa'),'failed precheck text');
         testIPC.length=0;
         document.getElementById('btn-mverse-import-run').click();
         assert(!testIPC.some(m=>m.action==='mverse_import'),'sent with nothing selected');
         rows[0].querySelector('input').click();
+        rows[1].querySelector('input').click();
         document.getElementById('btn-mverse-import-run').click();
         const imp=testIPC.find(m=>m.action==='mverse_import');
-        assert(imp&&JSON.stringify(imp.payload.tab_ids)==='["tab_a"]','payload: '+JSON.stringify(imp&&imp.payload));
+        assert(imp&&JSON.stringify(imp.payload.tab_ids)==='["tab_a","tab_b"]','payload: '+JSON.stringify(imp&&imp.payload));
         assert(document.getElementById('btn-mverse-import-run').disabled,'run enabled while importing');
         window.__onMacIPCMessage({action:'mverse_import_result',payload:{tab_id:'tab_a',status:'imported',note_id:'${mvId}',error_code:''}});
-        window.__onMacIPCMessage({action:'mverse_import_result',payload:{tab_id:'tab_c',status:'failed',note_id:'',error_code:'NETWORK_ERROR'}});
+        window.__onMacIPCMessage({action:'mverse_import_result',payload:{tab_id:'tab_b',status:'imported',note_id:'${mvId}',error_code:'',missing_images:1}});
+        window.__onMacIPCMessage({action:'mverse_import_result',payload:{tab_id:'tab_c',status:'failed',note_id:'',error_code:'ASSET_READ_FAILED'}});
         window.__onMacIPCMessage({action:'mverse_import_done',payload:{ok:true,error_code:''}});
         assert(rows[0].textContent.includes('Đã nhập')&&rows[0].querySelector('input').disabled,'imported state');
-        assert(rows[2].textContent.includes('Không kết nối')&&!rows[2].querySelector('input').disabled,'failed retryable');
+        assert(rows[1].textContent.includes('thiếu 1 ảnh'),'missing images not shown: '+rows[1].textContent);
+        assert(rows[2].textContent.includes('note chưa được tạo')&&!rows[2].querySelector('input').disabled,'failed retryable');
         assert(!document.getElementById('btn-mverse-import-run').disabled,'run still disabled');
         testIPC.length=0;
         rows[0].querySelector('.mverse-import-open').click();
