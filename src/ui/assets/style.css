@@ -2315,3 +2315,11 @@ table.note-table td:focus {
     color: var(--text-subtle);
     flex-shrink: 0;
 }
+
+/* Nhập note local lên M-VERSE (B4.2) */
+.mverse-import-row { gap: 8px; cursor: default; }
+.mverse-import-row label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; cursor: pointer; }
+.mverse-import-row label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mverse-import-state { font-size: 11px; color: var(--text-subtle); white-space: nowrap; }
+.mverse-import-state.error { color: #e5484d; }
+.mverse-import-open { padding: 2px 8px; }

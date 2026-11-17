@@ -86,6 +86,7 @@ ApiResult ParseResponse(int status, const std::string& body) {
     }
     if (envelope && j["code"] != "OK") {
         r.error_code = j["code"].get<std::string>();
+        if (j.contains("details")) r.details = j["details"];
     } else if (status >= 500 || !envelope) {
         // Ví dụ 502 từ proxy khi backend tắt, hoặc trang HTML lạ: coi như không kết nối được máy chủ M-VERSE.
         r.error_code = status >= 500 ? "SERVER_UNAVAILABLE" : "BAD_RESPONSE";
@@ -218,6 +219,97 @@ bool SaveTracker::HasUnsaved() const {
         if (s.in_flight || s.conflict || s.content || s.title) return true;
     }
     return false;
+}
+
+
+bool HasLocalAssetRef(const std::string& content) { return content.find("assets/") != std::string::npos; }
+
+bool IsValidUtf8(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len;
+        uint32_t cp;
+        if (c < 0x80) { ++i; continue; }
+        if (c >= 0xC2 && c <= 0xDF) { len = 2; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { len = 3; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { len = 4; cp = c & 0x07; }
+        else return false;
+        if (i + len > s.size()) return false;
+        for (size_t k = 1; k < len; ++k) {
+            unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if ((len == 3 && cp < 0x800) || (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
+std::string ImportTitle(const std::string& tab_title) {
+    const std::string fallback = "Ghi chú NoteLocal";
+    if (!IsValidUtf8(tab_title)) return fallback;
+    size_t b = tab_title.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return fallback;
+    size_t e = tab_title.find_last_not_of(" \t\r\n");
+    std::string t = tab_title.substr(b, e - b + 1);
+    size_t chars = 0, pos = 0;
+    for (; pos < t.size(); ++pos) {
+        if ((static_cast<unsigned char>(t[pos]) & 0xC0) != 0x80 && ++chars > 200) break;
+    }
+    return t.substr(0, pos);
+}
+
+const char* ImportStatusName(ImportStatus s) {
+    switch (s) {
+        case ImportStatus::Imported: return "imported";
+        case ImportStatus::Already: return "already";
+        case ImportStatus::NeedsAssets: return "needs_assets";
+        default: return "failed";
+    }
+}
+
+std::optional<ImportOutcome> CheckImportable(const std::string& tab_id, const std::string& content) {
+    ImportOutcome o;
+    bool tab_ok = tab_id.rfind("tab_", 0) == 0 && tab_id.size() > 4 && tab_id.size() <= 84;
+    for (size_t i = 4; tab_ok && i < tab_id.size(); ++i) tab_ok = IsTokenChar(tab_id[i]);
+    if (!tab_ok) o.error_code = "INVALID_TAB";
+    else if (content.size() > 1024 * 1024) o.error_code = "TOO_LARGE";
+    else if (!IsValidUtf8(content)) o.error_code = "INVALID_UTF8";
+    else if (HasLocalAssetRef(content)) o.status = ImportStatus::NeedsAssets;
+    else return std::nullopt;
+    return o;
+}
+
+nlohmann::json ImportBody(const std::string& tab_id, const std::string& title, const std::string& content) {
+    return {{"title", title}, {"content", content}, {"source", {{"kind", "notelocal_import"}, {"ref", tab_id}}}};
+}
+
+ImportOutcome ParseImportResult(const ApiResult& r) {
+    ImportOutcome o;
+    if (r.ok) {
+        Note n;
+        if (ParseNote(r.data, n)) {
+            o.status = ImportStatus::Imported;
+            o.note_id = n.id;
+        } else {
+            o.error_code = "BAD_RESPONSE";
+        }
+        return o;
+    }
+    if (r.error_code == "ALREADY_IMPORTED") {
+        o.status = ImportStatus::Already;
+        if (r.details.is_array() && !r.details.empty() && r.details[0].is_object()) {
+            std::string id;
+            if (Str(r.details[0], "note_id", id) && IsNoteId(id)) o.note_id = id;
+        }
+        return o;
+    }
+    o.error_code = r.error_code;
+    return o;
 }
 
 }  // namespace mverse

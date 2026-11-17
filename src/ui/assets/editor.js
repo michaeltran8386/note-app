@@ -146,6 +146,12 @@
             applyMverseView(payload);
         } else if (action === "mverse_list_result") {
             renderMverseNotes(payload);
+        } else if (action === "mverse_import_list_result") {
+            renderImportList(payload);
+        } else if (action === "mverse_import_result") {
+            handleImportResult(payload);
+        } else if (action === "mverse_import_done") {
+            handleImportDone(payload);
         } else if (action === "mverse_error") {
             showToast("Không tạo được note M-VERSE: " + mverseErrorText(payload.error_code), 6000);
         } else if (action === "image_saved") {
@@ -2272,6 +2278,11 @@
         SAVE_FAILED: "Không lưu được thông tin kết nối trên máy này.",
         REMOVE_FAILED: "Không xóa được thông tin kết nối.",
         BAD_RESPONSE: "Máy chủ trả về dữ liệu không đúng (sai địa chỉ?).",
+        INVALID_TAB: "Tab không phải note local hợp lệ.",
+        INVALID_UTF8: "File note có ký tự hỏng mã hóa; không gửi để tránh làm sai nội dung.",
+        TOO_LARGE: "Note lớn hơn 1 MiB.",
+        BUSY: "Đang nhập một lượt khác, hãy chờ xong.",
+        NOTHING_SELECTED: "Chưa chọn note local nào.",
     };
 
     function mverseErrorText(code) {
@@ -2383,6 +2394,107 @@
         mverseNotesStatus.textContent = "Đang tải danh sách…";
         mverseNotesModal.classList.remove("hidden");
         sendIPC("mverse_list", {});
+    });
+    // ===== Nhập note local lên M-VERSE (B4.2) — native đọc file và gửi; JS chỉ chọn và hiện kết quả =====
+    const mverseImportModal = document.getElementById("mverse-import-modal");
+    const mverseImportList = document.getElementById("mverse-import-list");
+    const mverseImportStatus = document.getElementById("mverse-import-status");
+    const btnMverseImportRun = document.getElementById("btn-mverse-import-run");
+    const IMPORT_LABELS = {
+        ready: "",
+        needs_assets: "Có ảnh — chưa nhập được ở bản này.",
+        imported: "✓ Đã nhập",
+        already: "Đã nhập trước đó (không tạo bản mới)",
+    };
+
+    function importStateText(status, errorCode) {
+        if (status === "failed") return "Lỗi: " + mverseErrorText(errorCode);
+        return IMPORT_LABELS[status] ?? status;
+    }
+
+    function setImportRowState(row, status, errorCode, noteId) {
+        const state = row.querySelector(".mverse-import-state");
+        state.textContent = importStateText(status, errorCode);
+        state.classList.toggle("error", status === "failed");
+        row.querySelector(".mverse-import-open")?.remove();
+        if ((status === "imported" || status === "already") && noteId) {
+            const open = document.createElement("button");
+            open.className = "btn-secondary mverse-import-open";
+            open.textContent = "Mở";
+            open.addEventListener("click", () => {
+                mverseImportModal.classList.add("hidden");
+                openMverseNote(noteId, row.dataset.title);
+            });
+            row.appendChild(open);
+        }
+        const cb = row.querySelector("input");
+        if (status !== "ready") cb.checked = false;
+        cb.disabled = status !== "ready" && status !== "failed";  // lỗi thì chọn lại để thử lần nữa
+    }
+
+    function renderImportList(p) {
+        mverseImportList.innerHTML = "";
+        mverseImportStatus.textContent = p.items.length ? "Chọn note cần nhập." : "Không có note local nào.";
+        p.items.forEach((item) => {
+            const row = document.createElement("div");
+            row.className = "search-result-item mverse-import-row";
+            row.dataset.tabId = item.tab_id;
+            row.dataset.title = item.title;
+            const label = document.createElement("label");
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            const title = document.createElement("span");
+            title.textContent = item.title;
+            label.append(cb, title);
+            const state = document.createElement("span");
+            state.className = "mverse-import-state";
+            row.append(label, state);
+            mverseImportList.appendChild(row);
+            setImportRowState(row, item.status, item.error_code, "");
+        });
+        btnMverseImportRun.disabled = false;
+    }
+
+    function importRow(tabId) {
+        return Array.from(mverseImportList.querySelectorAll(".mverse-import-row")).find((r) => r.dataset.tabId === tabId);
+    }
+
+    function handleImportResult(p) {
+        const row = importRow(p.tab_id);
+        if (row) setImportRowState(row, p.status, p.error_code, p.note_id);
+    }
+
+    function handleImportDone(p) {
+        btnMverseImportRun.disabled = false;
+        mverseImportStatus.textContent = p.ok ? "Đã xử lý xong." : mverseErrorText(p.error_code);
+    }
+
+    document.getElementById("btn-mverse-import")?.addEventListener("click", () => {
+        mverseNotesModal.classList.add("hidden");
+        if (!isMverseTab(currentTabId)) flushCurrentSave();  // nhập đúng bản vừa gõ của tab local đang mở
+        mverseImportList.innerHTML = "";
+        mverseImportStatus.textContent = "Đang đọc danh sách note local…";
+        btnMverseImportRun.disabled = true;
+        mverseImportModal.classList.remove("hidden");
+        sendIPC("mverse_import_list", {});
+    });
+    document.getElementById("btn-close-mverse-import")?.addEventListener("click", () => mverseImportModal.classList.add("hidden"));
+    btnMverseImportRun?.addEventListener("click", () => {
+        const ids = Array.from(mverseImportList.querySelectorAll(".mverse-import-row"))
+            .filter((r) => r.querySelector("input").checked).map((r) => r.dataset.tabId);
+        if (!ids.length) {
+            mverseImportStatus.textContent = "Chưa chọn note nào.";
+            return;
+        }
+        if (!isMverseTab(currentTabId)) flushCurrentSave();
+        btnMverseImportRun.disabled = true;
+        mverseImportStatus.textContent = "Đang nhập…";
+        ids.forEach((id) => {
+            const state = importRow(id).querySelector(".mverse-import-state");
+            state.textContent = "Đang gửi…";
+            state.classList.remove("error");
+        });
+        sendIPC("mverse_import", { tab_ids: ids });
     });
     document.getElementById("btn-close-mverse-notes")?.addEventListener("click", () => mverseNotesModal.classList.add("hidden"));
     document.getElementById("btn-mverse-create")?.addEventListener("click", () => {

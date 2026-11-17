@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "core/mverse_api.h"
 #include <iostream>
+#include <string>
 
 using namespace mverse;
 
@@ -144,6 +145,68 @@ void test_save_tracker() {
     ASSERT_EQ(static_cast<int>(t.TakeNext(id)->version), 7);
 }
 
+void test_import_checks() {
+    // shortcut B4.2: mọi "assets/" coi là ảnh local → chưa gửi (B4.3 mới tải ảnh).
+    ASSERT_TRUE(HasLocalAssetRef("a\n![image|50%](assets/img_1_2.jpg)\n"));
+    ASSERT_TRUE(HasLocalAssetRef("<div class=\"block-columns\"><img src=\"https://notelocal.app/assets/img_1_2.jpg\" data-asset-src=\"assets/img_1_2.jpg\"></div>"));
+    ASSERT_FALSE(HasLocalAssetRef("chỉ có chữ, [link](https://vi.wikipedia.org) và ![x](data:image/png;base64,AAAA)"));
+
+    ASSERT_TRUE(IsValidUtf8("Tiếng Việt 👨‍👩‍👧"));
+    ASSERT_TRUE(IsValidUtf8(""));
+    ASSERT_FALSE(IsValidUtf8("\xC3"));              // cụt
+    ASSERT_FALSE(IsValidUtf8("\xC0\xAF"));          // overlong
+    ASSERT_FALSE(IsValidUtf8("\xED\xA0\x80"));      // surrogate
+    ASSERT_FALSE(IsValidUtf8("\xF4\x90\x80\x80"));  // > U+10FFFF
+    ASSERT_FALSE(IsValidUtf8("\xFF"));
+
+    ASSERT_STR_EQ(ImportTitle("  Việc nhà \t").c_str(), "Việc nhà");
+    ASSERT_STR_EQ(ImportTitle("   ").c_str(), "Ghi chú NoteLocal");
+    ASSERT_STR_EQ(ImportTitle("\xFF").c_str(), "Ghi chú NoteLocal");
+    std::string long_title;
+    for (int i = 0; i < 250; ++i) long_title += "ệ";
+    std::string cut = ImportTitle(long_title);
+    ASSERT_EQ(static_cast<int>(cut.size()), 200 * 3);  // 200 ký tự, không cắt giữa ký tự
+    ASSERT_TRUE(IsValidUtf8(cut));
+
+    ASSERT_FALSE(CheckImportable("tab_1731800000000", "chữ").has_value());
+    ASSERT_FALSE(CheckImportable("tab_1", "").has_value());
+    ASSERT_TRUE(CheckImportable("tab_1", "![image](assets/img_1_2.jpg)")->status == ImportStatus::NeedsAssets);
+    ASSERT_STR_EQ(CheckImportable("mv_9b2a02a6-6a45-4331-bece-dcd8ab5aed11", "x")->error_code.c_str(), "INVALID_TAB");
+    ASSERT_STR_EQ(CheckImportable("tab_../x", "x")->error_code.c_str(), "INVALID_TAB");
+    ASSERT_STR_EQ(CheckImportable("tab_1", "\xC3")->error_code.c_str(), "INVALID_UTF8");
+    ASSERT_STR_EQ(CheckImportable("tab_1", std::string(1024 * 1024 + 1, 'a'))->error_code.c_str(), "TOO_LARGE");
+    ASSERT_FALSE(CheckImportable("tab_1", std::string(1024 * 1024, 'a')).has_value());
+
+    // Nội dung đi nguyên byte; nguồn là tab local.
+    ASSERT_STR_EQ(ImportBody("tab_1", "T", "a\r\n- [ ] b").dump().c_str(),
+                  R"({"content":"a\r\n- [ ] b","source":{"kind":"notelocal_import","ref":"tab_1"},"title":"T"})");
+}
+
+void test_import_results() {
+    const std::string id = "9b2a02a6-6a45-4331-bece-dcd8ab5aed11";
+    auto ok = ParseImportResult(ParseResponse(200,
+        R"({"code":"OK","data":{"id":")" + id + R"(","title":"T","content":"","version":1}})"));
+    ASSERT_TRUE(ok.status == ImportStatus::Imported);
+    ASSERT_STR_EQ(ok.note_id.c_str(), id.c_str());
+
+    auto dup = ParseImportResult(ParseResponse(409, R"({"code":"ALREADY_IMPORTED","message":"x","data":null,
+        "details":[{"field":"source.ref","code":"ALREADY_IMPORTED","message":"x","note_id":")" + id + R"("}]})"));
+    ASSERT_TRUE(dup.status == ImportStatus::Already);
+    ASSERT_STR_EQ(dup.note_id.c_str(), id.c_str());
+
+    auto bad_dup = ParseImportResult(ParseResponse(409, R"({"code":"ALREADY_IMPORTED","data":null,
+        "details":[{"note_id":"../x"}]})"));
+    ASSERT_TRUE(bad_dup.status == ImportStatus::Already);
+    ASSERT_STR_EQ(bad_dup.note_id.c_str(), "");  // id lạ không được dùng để mở tab
+
+    auto net = ParseImportResult(ParseResponse(0, ""));
+    ASSERT_TRUE(net.status == ImportStatus::Failed);
+    ASSERT_STR_EQ(net.error_code.c_str(), "NETWORK_ERROR");
+    auto broken = ParseImportResult(ParseResponse(200, R"({"code":"OK","data":{"id":"x"}})"));
+    ASSERT_STR_EQ(broken.error_code.c_str(), "BAD_RESPONSE");
+    ASSERT_STR_EQ(ImportStatusName(ImportStatus::NeedsAssets), "needs_assets");
+}
+
 int main() {
     std::cout << "Running M-VERSE API Tests..." << std::endl;
     test_base_url();
@@ -152,5 +215,7 @@ int main() {
     test_note_ids();
     test_parse_notes();
     test_save_tracker();
+    test_import_checks();
+    test_import_results();
     return test_framework_report();
 }

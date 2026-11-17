@@ -404,7 +404,28 @@
             <p id="mverse-notes-status" class="helper-text" role="status"></p>
             <div id="mverse-notes-list" class="search-results-list"></div>
             <div class="modal-actions">
+                <button id="btn-mverse-import" class="btn-secondary">Nhập note local…</button>
                 <button id="btn-mverse-create" class="btn-accent">Tạo note M-VERSE</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="mverse-import-modal" class="modal-overlay hidden">
+        <div class="modal-card search-card">
+            <div class="modal-header">
+                <h3>Nhập note local lên M-VERSE</h3>
+                <button id="btn-close-mverse-import" class="icon-btn-close" title="Đóng">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x">
+                        <path d="M18 6 6 18"/>
+                        <path d="m6 6 12 12"/>
+                    </svg>
+                </button>
+            </div>
+            <p class="helper-text">Gửi bản sao lên M-VERSE; note và file trên máy này giữ nguyên.</p>
+            <p id="mverse-import-status" class="helper-text" role="status"></p>
+            <div id="mverse-import-list" class="search-results-list"></div>
+            <div class="modal-actions">
+                <button id="btn-mverse-import-run" class="btn-accent">Nhập các note đã chọn</button>
             </div>
         </div>
     </div>

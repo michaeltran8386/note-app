@@ -21,6 +21,8 @@
 #include <thread>
 #include <functional>
 #include <set>
+#include <atomic>
+#include <algorithm>
 
 namespace fs = std::filesystem;
 
@@ -216,6 +218,8 @@ static void RunOnUi(std::function<void()> fn) {
 }
 
 static bool IsMverseTab(const std::string& tab_id) { return tab_id.rfind("mv_", 0) == 0; }
+// Một lượt nhập note local (B4.2) tại một thời điểm.
+static std::atomic<bool> g_importing{false};
 
 // Chỉ dùng trên UI thread. Version + hàng đợi lưu note M-VERSE trong RAM; không lưu ra đĩa.
 static mverse::SaveTracker g_mv_saves;
@@ -572,6 +576,59 @@ void HandleWebMessage(const std::string& raw_json) {
             }
             RunOnUi([note]() { OpenMverseTab(note.id, note.title); });
         }).detach();
+    } else if (msg.action == "mverse_import_list") {
+        // B4.2: chỉ tab local; đọc file note ở thread nền, chỉ đọc (không ghi notes/, assets/, config.json).
+        std::vector<std::pair<std::string, std::string>> tabs;
+        for (const auto& tab : g_config.tabs) {
+            if (tab.first.rfind("tab_", 0) == 0) tabs.push_back(tab);
+        }
+        std::thread([tabs, notes_dir = g_base_dir + "/notes"]() {
+            nlohmann::json items = nlohmann::json::array();
+            for (const auto& tab : tabs) {
+                auto check = mverse::CheckImportable(tab.first, StorageManager::LoadNoteMarkdown(notes_dir, tab.first));
+                items.push_back({{"tab_id", tab.first}, {"title", tab.second},
+                                 {"status", check ? mverse::ImportStatusName(check->status) : "ready"},
+                                 {"error_code", check ? check->error_code : ""}});
+            }
+            PostWebMessageSafe(IPCBridge::Serialize("mverse_import_list_result", {{"items", items}}));
+        }).detach();
+    } else if (msg.action == "mverse_import") {
+        // Tuần tự từng note trên một thread nền; không hàng đợi ra đĩa (DEC-04). Chỉ nhận tab local đang có.
+        std::vector<std::pair<std::string, std::string>> picked;
+        if (msg.payload.contains("tab_ids") && msg.payload["tab_ids"].is_array()) {
+            for (const auto& v : msg.payload["tab_ids"]) {
+                if (!v.is_string()) continue;
+                std::string id = v.get<std::string>();
+                for (const auto& tab : g_config.tabs) {
+                    bool seen = std::any_of(picked.begin(), picked.end(), [&](const auto& p) { return p.first == id; });
+                    if (tab.first == id && id.rfind("tab_", 0) == 0 && !seen) picked.push_back(tab);
+                }
+            }
+        }
+        if (picked.empty() || g_importing.exchange(true)) {
+            PostWebMessageSafe(IPCBridge::Serialize("mverse_import_done",
+                {{"ok", false}, {"error_code", picked.empty() ? "NOTHING_SELECTED" : "BUSY"}}));
+        } else {
+            std::thread([picked, notes_dir = g_base_dir + "/notes"]() {
+                MverseConn conn;
+                bool configured = LoadMverseConn(conn);
+                for (const auto& tab : picked) {
+                    if (!configured) break;
+                    std::string md = StorageManager::LoadNoteMarkdown(notes_dir, tab.first);
+                    auto outcome = mverse::CheckImportable(tab.first, md);
+                    if (!outcome) {
+                        auto body = mverse::ImportBody(tab.first, mverse::ImportTitle(tab.second), md).dump();
+                        outcome = mverse::ParseImportResult(mverse::Request(conn.base, conn.token, "POST", "/api/notes", body));
+                    }
+                    PostWebMessageSafe(IPCBridge::Serialize("mverse_import_result", {
+                        {"tab_id", tab.first}, {"status", mverse::ImportStatusName(outcome->status)},
+                        {"note_id", outcome->note_id}, {"error_code", outcome->error_code}}));
+                }
+                g_importing = false;
+                PostWebMessageSafe(IPCBridge::Serialize("mverse_import_done",
+                    {{"ok", configured}, {"error_code", configured ? "" : "NOT_CONFIGURED"}}));
+            }).detach();
+        }
     } else if (msg.action == "mverse_disconnect") {
         bool removed = secret_store::Remove(secret_store::DefaultPath());
         PostMverseStatus(!removed, false, "", removed ? "" : "REMOVE_FAILED");

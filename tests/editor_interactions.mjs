@@ -176,6 +176,45 @@ try {
         window.__onMacIPCMessage({action:'mverse_list_result',payload:{ok:false,error_code:'NOT_CONFIGURED',items:[]}});
         assert(document.getElementById('mverse-notes-status').textContent.includes('Chưa kết nối'),'not configured text');
         window.__onMacIPCMessage(${localState});`);
+    // B4.2: nhập note local — chỉ gửi note đã chọn và sẵn sàng; tên hiện dạng chữ; kết quả từng note.
+    await test('M-VERSE import sends only chosen ready notes and shows results', `
+        window.__onMacIPCMessage(${localState});
+        testIPC.length=0;
+        document.getElementById('btn-mverse-notes').click();
+        document.getElementById('btn-mverse-import').click();
+        assert(document.getElementById('mverse-notes-modal').classList.contains('hidden'),'notes modal open');
+        assert(!document.getElementById('mverse-import-modal').classList.contains('hidden'),'import modal hidden');
+        const flushIdx=testIPC.findIndex(m=>m.action==='save_note'&&m.payload.tab_id==='tab_a');
+        const listIdx=testIPC.findIndex(m=>m.action==='mverse_import_list');
+        assert(flushIdx>=0&&listIdx>flushIdx,'flush before list: '+JSON.stringify(testIPC.map(m=>m.action)));
+        window.__onMacIPCMessage({action:'mverse_import_list_result',payload:{items:[
+            {tab_id:'tab_a',title:'<img src=x onerror=alert(1)>',status:'ready',error_code:''},
+            {tab_id:'tab_b',title:'Có ảnh',status:'needs_assets',error_code:''},
+            {tab_id:'tab_c',title:'C',status:'ready',error_code:''}]}});
+        const rows=[...document.querySelectorAll('#mverse-import-list .mverse-import-row')];
+        assert(rows.length===3,'rows');
+        assert(!rows[0].querySelector('img')&&rows[0].textContent.includes('<img'),'title not text');
+        assert(rows[1].querySelector('input').disabled&&rows[1].textContent.includes('Có ảnh —'),'needs_assets selectable');
+        testIPC.length=0;
+        document.getElementById('btn-mverse-import-run').click();
+        assert(!testIPC.some(m=>m.action==='mverse_import'),'sent with nothing selected');
+        rows[0].querySelector('input').click();
+        document.getElementById('btn-mverse-import-run').click();
+        const imp=testIPC.find(m=>m.action==='mverse_import');
+        assert(imp&&JSON.stringify(imp.payload.tab_ids)==='["tab_a"]','payload: '+JSON.stringify(imp&&imp.payload));
+        assert(document.getElementById('btn-mverse-import-run').disabled,'run enabled while importing');
+        window.__onMacIPCMessage({action:'mverse_import_result',payload:{tab_id:'tab_a',status:'imported',note_id:'${mvId}',error_code:''}});
+        window.__onMacIPCMessage({action:'mverse_import_result',payload:{tab_id:'tab_c',status:'failed',note_id:'',error_code:'NETWORK_ERROR'}});
+        window.__onMacIPCMessage({action:'mverse_import_done',payload:{ok:true,error_code:''}});
+        assert(rows[0].textContent.includes('Đã nhập')&&rows[0].querySelector('input').disabled,'imported state');
+        assert(rows[2].textContent.includes('Không kết nối')&&!rows[2].querySelector('input').disabled,'failed retryable');
+        assert(!document.getElementById('btn-mverse-import-run').disabled,'run still disabled');
+        testIPC.length=0;
+        rows[0].querySelector('.mverse-import-open').click();
+        const open=testIPC.find(m=>m.action==='mverse_open');
+        assert(open&&open.payload.note_id==='${mvId}','open imported: '+JSON.stringify(testIPC));
+        assert(document.getElementById('mverse-import-modal').classList.contains('hidden'),'import modal still open');
+        window.__onMacIPCMessage(${localState});`);
     let html = await readFile(join(root, 'index.html'), 'utf8');
     const override = process.argv.find(arg=>arg.startsWith('--editor-script='));
     const app = await readFile(override ? override.slice(16) : join(root, 'editor.js'), 'utf8');
