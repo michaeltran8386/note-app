@@ -12,6 +12,16 @@ ApiResult Request(const BaseUrl& base, const std::string& token, const std::stri
                   const std::string& path_and_query, const std::string& json_body = "",
                   const std::string& content_type = "application/json; charset=utf-8");
 
+// Phản hồi thô (ảnh, B4.5). status = 0: lỗi mạng/timeout/vượt max_bytes.
+struct RawResponse {
+    int status{0};
+    std::string content_type;
+    std::string body;
+};
+RawResponse Fetch(const BaseUrl& base, const std::string& token, const std::string& method,
+                  const std::string& path_and_query, const std::string& body, const std::string& content_type,
+                  size_t max_bytes);
+
 // GET /api/notes?limit=1: kiểm tra URL, token và quyền đọc note.
 inline ApiResult Ping(const BaseUrl& base, const std::string& token) {
     return Request(base, token, "GET", "/api/notes?limit=1");

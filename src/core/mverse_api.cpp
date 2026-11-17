@@ -398,4 +398,34 @@ ImportOutcome ImportNote(const std::string& tab_id, const std::string& tab_title
     return o;
 }
 
+
+std::string AssetIdFromUrl(const std::string& url) {
+    const std::string& p = kAssetViewPrefix;
+    if (url.size() != p.size() + 36 || url.compare(0, p.size(), p) != 0) return "";
+    std::string id = url.substr(p.size());
+    return IsNoteId(id) ? id : "";
+}
+
+static std::string ReplaceSrc(const std::string& s, const std::string& from, const std::string& to) {
+    const std::string attr = "src=\"";
+    std::string out;
+    size_t pos = 0;
+    for (size_t p = s.find(attr + from); p != std::string::npos; p = s.find(attr + from, p + 1)) {
+        if (p > 0 && s[p - 1] == '-') continue;  // data-asset-src giữ nguyên
+        out.append(s, pos, p - pos).append(attr).append(to);
+        pos = p + attr.size() + from.size();
+    }
+    return out.append(s, pos, std::string::npos);
+}
+
+std::string AssetSrcForView(const std::string& html) { return ReplaceSrc(html, "/api/assets/", kAssetViewPrefix); }
+std::string AssetSrcForSave(const std::string& md) { return ReplaceSrc(md, kAssetViewPrefix, "/api/assets/"); }
+
+std::string ServableImageType(const std::string& content_type) {
+    std::string t = content_type.substr(0, content_type.find(';'));
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return (t == "image/jpeg" || t == "image/png" || t == "image/gif" || t == "image/webp") ? t : "";
+}
+
 }  // namespace mverse

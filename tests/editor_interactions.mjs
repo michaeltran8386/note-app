@@ -159,6 +159,25 @@ try {
         await new Promise(r=>setTimeout(r,450));
         assert(!testIPC.some(m=>m.action==='save_note'),'saved after load error');
         window.__onMacIPCMessage(${localState});`);
+    // B4.5: ảnh đã nhập hiện qua host ảnh native (AssetSrcForView); lưu lại giữ data-asset-src /api/assets/<uuid>,
+    // src của khối cột để native đổi ngược (AssetSrcForSave) — không bao giờ thành assets/ local.
+    const assetId = '46cf6b66-5b30-47cf-95b6-be5c14f4595f';
+    await test('M-VERSE tab keeps /api/assets image refs on save', `
+        const tab='mv_${mvId}', ref='/api/assets/${assetId}', view='https://mverse-asset.invalid'+ref;
+        const cols='<div class="block-columns"><div class="block-column"><p class="image-wrapper"><img src="'+view+'" data-asset-src="'+ref+'" style="width: 40%;" class="note-image"></p></div><div class="block-column"><p>chữ</p></div></div>';
+        window.__onMacIPCMessage({action:'init_state',payload:{tabs:[{id:tab,title:'Ảnh'}],active_tab_id:tab,source:'mverse',version:1,loading:false,
+            content_html:'<p>trước</p><p class="image-wrapper"><img src="'+view+'" data-asset-src="'+ref+'" style="width: 50%;" class="note-image"></p>'+cols}});
+        const img=ed.querySelector('img.note-image');
+        assert(img&&img.getAttribute('src')===view,'img src rewritten: '+(img&&img.getAttribute('src')));
+        testIPC.length=0;
+        ed.dispatchEvent(new InputEvent('input',{bubbles:true}));
+        await new Promise(r=>setTimeout(r,450));
+        const save=testIPC.find(m=>m.action==='save_note');
+        assert(save,'no save_note');
+        const md=save.payload.markdown;
+        assert(md.includes('![image|50%]('+ref+')'),'image line lost: '+md);
+        assert(md.includes('src="'+view+'" data-asset-src="'+ref+'"')&&!md.includes('notelocal.app')&&!/[^/]assets\\//.test(md.replace(/\\/api\\/assets\\//g,'')),'cols refs changed: '+md);
+        window.__onMacIPCMessage(${localState});`);
     await test('M-VERSE list shows titles as text and opens a tab', `
         testIPC.length=0;
         document.getElementById('btn-mverse-notes').click();

@@ -97,6 +97,46 @@ private:
     LONG m_ref;
 };
 
+class WebResourceRequestedHandler : public ICoreWebView2WebResourceRequestedEventHandler {
+public:
+    using CallbackType = std::function<HRESULT(ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*)>;
+    WebResourceRequestedHandler(CallbackType cb) : m_cb(cb), m_ref(1) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2WebResourceRequestedEventHandler) {
+            *ppv = static_cast<ICoreWebView2WebResourceRequestedEventHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&m_ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG count = InterlockedDecrement(&m_ref);
+        if (count == 0) delete this;
+        return count;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args) override {
+        return m_cb(sender, args);
+    }
+
+private:
+    CallbackType m_cb;
+    LONG m_ref;
+};
+
+static std::wstring WidenUtf8(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
 WebViewHost::WebViewHost() {}
 
 WebViewHost::~WebViewHost() {
@@ -109,6 +149,72 @@ WebViewHost::~WebViewHost() {
         m_webview->Release();
         m_webview = nullptr;
     }
+    if (m_env) {
+        m_env->Release();
+        m_env = nullptr;
+    }
+}
+
+void WebViewHost::RegisterAssetHandler() {
+    if (!m_asset_handler || !m_webview) return;
+    m_webview->AddWebResourceRequestedFilter(m_asset_filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
+    auto handler = new WebResourceRequestedHandler(
+        [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            std::string uri;
+            ICoreWebView2WebResourceRequest* request = nullptr;
+            if (SUCCEEDED(args->get_Request(&request)) && request) {
+                LPWSTR raw = nullptr;
+                if (SUCCEEDED(request->get_Uri(&raw)) && raw) {
+                    int len = WideCharToMultiByte(CP_UTF8, 0, raw, -1, nullptr, 0, nullptr, nullptr);
+                    if (len > 1) {
+                        uri.resize(len - 1);
+                        WideCharToMultiByte(CP_UTF8, 0, raw, -1, uri.data(), len, nullptr, nullptr);
+                    }
+                    CoTaskMemFree(raw);
+                }
+                request->Release();
+            }
+            ICoreWebView2Deferral* deferral = nullptr;
+            if (FAILED(args->GetDeferral(&deferral)) || !deferral) return S_OK;
+            args->AddRef();
+            m_asset_handler(uri, [this, args, deferral](int status, const std::string& content_type, const std::string& body) {
+                // Không ghi ảnh ra đĩa/cache (B3 D2): no-store.
+                std::wstring headers = L"Cache-Control: no-store\r\nX-Content-Type-Options: nosniff";
+                if (status == 200) headers += L"\r\nContent-Type: " + WidenUtf8(content_type);
+                IStream* stream = nullptr;
+                HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, body.size() ? body.size() : 1);
+                if (mem) {
+                    if (void* p = GlobalLock(mem)) {
+                        if (!body.empty()) memcpy(p, body.data(), body.size());
+                        GlobalUnlock(mem);
+                    }
+                    if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &stream))) {
+                        GlobalFree(mem);
+                        stream = nullptr;
+                    } else {
+                        ULARGE_INTEGER size;
+                        size.QuadPart = body.size();
+                        stream->SetSize(size);
+                    }
+                }
+                ICoreWebView2WebResourceResponse* response = nullptr;
+                if (m_env && stream) {
+                    m_env->CreateWebResourceResponse(stream, status, status == 200 ? L"OK" : L"Not Found", headers.c_str(), &response);
+                }
+                if (response) {
+                    args->put_Response(response);
+                    response->Release();
+                }
+                if (stream) stream->Release();
+                deferral->Complete();
+                deferral->Release();
+                args->Release();
+            });
+            return S_OK;
+        });
+    EventRegistrationToken token;
+    m_webview->add_WebResourceRequested(handler, &token);
+    handler->Release();
 }
 
 bool WebViewHost::Initialize(HWND hwnd, const std::wstring& base_dir, const std::wstring& initial_url, std::function<void(const std::string&)> on_message) {
@@ -121,6 +227,8 @@ bool WebViewHost::Initialize(HWND hwnd, const std::wstring& base_dir, const std:
                 std::cerr << "Failed to create CoreWebView2Environment: " << result << std::endl;
                 return result;
             }
+            m_env = env;
+            m_env->AddRef();
 
             auto ctrlHandler = new ControllerCompletedHandler(
                 [this, base_dir, initial_url](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
@@ -168,6 +276,7 @@ bool WebViewHost::Initialize(HWND hwnd, const std::wstring& base_dir, const std:
 
                         m_webview->add_WebMessageReceived(msgHandler, &token);
                         msgHandler->Release();
+                        RegisterAssetHandler();
 
                         RECT bounds;
                         GetClientRect(m_hwnd, &bounds);

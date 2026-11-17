@@ -307,7 +307,7 @@ static void SendMverseInitState(nlohmann::json payload) {
                     }
                 }
                 payload["tabs"] = TabsJson();
-                payload["content_html"] = MarkdownEngine::ParseToHtml(note.content);
+                payload["content_html"] = mverse::AssetSrcForView(MarkdownEngine::ParseToHtml(note.content));
                 payload["version"] = note.version;
             }
             g_webview.PostWebMessage(IPCBridge::Serialize("init_state", payload));
@@ -381,6 +381,7 @@ void HandleWebMessage(const std::string& raw_json) {
         if (IsMverseTab(tab_id)) {
             // Note M-VERSE lưu qua PATCH, không bao giờ ghi xuống notes/ (D2). Chưa tải được → không lưu (D8).
             std::string note_id = mverse::NoteIdFromTab(tab_id);
+            md = mverse::AssetSrcForSave(md);  // B4.5: giữ tham chiếu /api/assets/<uuid> như trên máy chủ
             auto q = g_mv_saves.SetContent(note_id, md);
             if (q != mverse::SaveTracker::Queue::Ok) {
                 g_webview.PostWebMessage(IPCBridge::Serialize("save_result", {{"tab_id", tab_id}, {"ok", false},
@@ -944,6 +945,24 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     fs::path base_path = fs::absolute(app_dir);
     std::wstring base_dir_w = base_path.wstring();
     std::wstring initial_url = L"https://notelocal.app/src/ui/assets/index.html";
+
+    // B4.5: ảnh /api/assets/<uuid> trong note M-VERSE do native tải kèm token; WebView chỉ nhận bytes ảnh.
+    const std::string asset_filter = mverse::kAssetViewPrefix + "*";
+    g_webview.SetAssetHandler(std::wstring(asset_filter.begin(), asset_filter.end()), [](const std::string& uri, WebViewHost::Respond respond) {
+        std::string id = mverse::AssetIdFromUrl(uri);
+        if (id.empty()) { respond(404, "", ""); return; }
+        std::thread([id, respond]() {
+            int status = 404;
+            std::string type, body;
+            MverseConn conn;
+            if (LoadMverseConn(conn)) {
+                auto r = mverse::Fetch(conn.base, conn.token, "GET", "/api/assets/" + id, "", "", mverse::kMaxAssetBytes);
+                type = mverse::ServableImageType(r.content_type);
+                if (r.status == 200 && !type.empty()) { status = 200; body = std::move(r.body); }
+            }
+            RunOnUi([respond, status, type, body]() { respond(status, status == 200 ? type : "", status == 200 ? body : ""); });
+        }).detach();
+    });
 
     if (!g_webview.Initialize(g_hwnd, base_dir_w, initial_url, HandleWebMessage)) {
         MessageBoxW(g_hwnd, L"Không thể khởi tạo WebView2 Runtime!", L"Lỗi", MB_OK | MB_ICONERROR);

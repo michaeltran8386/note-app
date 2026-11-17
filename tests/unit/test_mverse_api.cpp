@@ -319,6 +319,38 @@ void test_import_note() {
     ASSERT_STR_EQ(t.error_code.c_str(), "INVALID_TAB");
 }
 
+void test_asset_urls() {
+    const std::string id = "9b2a02a6-6a45-4331-bece-dcd8ab5aed11";
+    const std::string view = "https://mverse-asset.invalid/api/assets/";
+    ASSERT_STR_EQ(AssetIdFromUrl(view + id).c_str(), id.c_str());
+    for (const std::string& bad : std::vector<std::string>{view + id + "?x=1", view + id + "/",
+                                  "http://mverse-asset.invalid/api/assets/" + id, "https://evil.app/api/assets/" + id,
+                                  "https://notelocal.app/api/assets/" + id, "https://mverse-asset.invalid/api/notes/" + id,
+                                  view + "../config.json", view + "9B2A02A6-6A45-4331-BECE-DCD8AB5AED11",
+                                  "https://mverse-asset.invalid.evil/api/assets/" + id, std::string("")}) {
+        ASSERT_STR_EQ(AssetIdFromUrl(bad).c_str(), "");
+    }
+
+    // Mở tab mv_: src ảnh /api/assets/ trỏ sang host ảnh (data-asset-src giữ nguyên); lưu: đổi ngược, nội dung như cũ.
+    const std::string html = "<p class=\"image-wrapper\"><img src=\"/api/assets/" + id + "\" data-asset-src=\"/api/assets/" + id +
+        "\" class=\"note-image\"></p><div class=\"block-columns\"><img src=\"/api/assets/" + id + "\" data-asset-src=\"/api/assets/" + id +
+        "\"></div><p>src=&quot;/api/assets/x</p>";
+    const std::string shown = AssetSrcForView(html);
+    ASSERT_STR_EQ(shown.c_str(), ("<p class=\"image-wrapper\"><img src=\"" + view + id + "\" data-asset-src=\"/api/assets/" + id +
+        "\" class=\"note-image\"></p><div class=\"block-columns\"><img src=\"" + view + id + "\" data-asset-src=\"/api/assets/" + id +
+        "\"></div><p>src=&quot;/api/assets/x</p>").c_str());
+    const std::string cols_md = "![image|50%](/api/assets/" + id + ")\n<div class=\"block-columns\"><img src=\"" + view + id +
+        "\" data-asset-src=\"/api/assets/" + id + "\"></div>\n";
+    ASSERT_STR_EQ(AssetSrcForSave(cols_md).c_str(), ("![image|50%](/api/assets/" + id + ")\n<div class=\"block-columns\"><img src=\"/api/assets/" +
+        id + "\" data-asset-src=\"/api/assets/" + id + "\"></div>\n").c_str());
+    ASSERT_STR_EQ(AssetSrcForSave("không có ảnh\r\n").c_str(), "không có ảnh\r\n");
+    ASSERT_STR_EQ(ServableImageType("image/png").c_str(), "image/png");
+    ASSERT_STR_EQ(ServableImageType("Image/JPEG; charset=binary").c_str(), "image/jpeg");
+    ASSERT_STR_EQ(ServableImageType("text/html").c_str(), "");
+    ASSERT_STR_EQ(ServableImageType("image/svg+xml").c_str(), "");
+    ASSERT_STR_EQ(ServableImageType("application/json").c_str(), "");
+}
+
 int main() {
     std::cout << "Running M-VERSE API Tests..." << std::endl;
     test_base_url();
@@ -331,5 +363,6 @@ int main() {
     test_import_results();
     test_asset_refs();
     test_import_note();
+    test_asset_urls();
     return test_framework_report();
 }

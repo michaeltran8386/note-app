@@ -116,6 +116,18 @@ std::string AssetMime(const std::string& name);  // "" nếu đuôi không hỗ 
 std::string RewriteAssetRefs(const std::string& content, const std::map<std::string, std::string>& ids);
 
 constexpr size_t kMaxAssetBytes = 10 * 1024 * 1024;
+
+// B4.5: tab mv_ hiện ảnh qua host riêng (host ảo notelocal.app không phát WebResourceRequested);
+// native chặn host này, tải GET /api/assets/<uuid> bằng token. ".invalid" không bao giờ ra Internet.
+inline const std::string kAssetViewPrefix = "https://mverse-asset.invalid/api/assets/";
+// "<kAssetViewPrefix><uuid thường>" → uuid; "" nếu URL khác mẫu.
+std::string AssetIdFromUrl(const std::string& url);
+// HTML hiển thị: src="/api/assets/ → src="<kAssetViewPrefix> (không đụng data-asset-src).
+std::string AssetSrcForView(const std::string& html);
+// Markdown từ WebView trước khi PATCH: đổi ngược để nội dung lưu vẫn là /api/assets/<uuid>.
+std::string AssetSrcForSave(const std::string& md);
+// Chỉ trả ảnh về WebView khi máy chủ báo đúng một trong 4 loại ảnh (bỏ "; charset=…").
+std::string ServableImageType(const std::string& content_type);
 struct AssetFile {
     bool found{false};       // false + error_code rỗng: không có file (ảnh thiếu)
     std::string bytes;
