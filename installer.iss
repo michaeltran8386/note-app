@@ -2,7 +2,7 @@
 ; Compatible with Inno Setup 6+
 
 #define MyAppName "Note Local"
-#define MyAppVersion "3.0.0"
+#define MyAppVersion "3.1.0"
 #define MyAppPublisher "Michael Tran"
 #define MyAppURL "https://github.com/michaeltran8386/note-app"
 #define MyAppExeName "NoteLocal.exe"
