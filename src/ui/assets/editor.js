@@ -6163,7 +6163,7 @@
         }
 
         document.addEventListener("contextmenu", (e) => {
-            if (e.target.closest("table, #table-context-menu")) return;
+            if (e.target.closest("table, #table-context-menu, #mverse-token-input, #mverse-url-input")) return;
             const inInput = e.target.closest("input, textarea");
             const inEditor = e.target.closest("#editor, #editor-container");
             if (!inInput && !inEditor) return;

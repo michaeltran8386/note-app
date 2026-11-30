@@ -64,13 +64,15 @@ try {
     await test('bubble toolbar keeps selection', `reset('<p>selected</p>','p');getSelection().extend(ed.firstChild.firstChild,8);const btn=document.querySelector('.bubble-btn');assert(!btn.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true})),'blur allowed');assert(getSelection().toString()==='selected','selection lost');`);
     await test('block drag moves and autosaves, then cleans indicator', `
         reset('<p>first</p><p>second</p><p>third</p>','p');
-        ed.firstChild.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));
-        const handle=document.getElementById('block-drag-handle');handle.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));assert(handle.draggable,'handle draggable');
-        const transfer=new DataTransfer();handle.dispatchEvent(new DragEvent('dragstart',{dataTransfer:transfer,bubbles:true}));
+        const firstRect=ed.firstChild.getBoundingClientRect();
+        ed.firstChild.dispatchEvent(new MouseEvent('mousemove',{clientX:firstRect.left+20,clientY:firstRect.top+5,bubbles:true}));
+        const handle=document.getElementById('block-drag-handle');
+        const hr=handle.getBoundingClientRect();
+        handle.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1,button:0,buttons:1,clientX:hr.left+hr.width/2,clientY:hr.top+hr.height/2,bubbles:true,cancelable:true}));
         const target=ed.lastChild,rect=target.getBoundingClientRect();
-        target.dispatchEvent(new DragEvent('dragover',{dataTransfer:transfer,clientY:rect.bottom-1,bubbles:true,cancelable:true}));
+        handle.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,buttons:1,clientX:rect.left+rect.width/2,clientY:rect.bottom-1,bubbles:true,cancelable:true}));
         assert(!document.querySelector('.block-drop-line').classList.contains('hidden'),'indicator visible');
-        target.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,clientY:rect.bottom-1,bubbles:true,cancelable:true}));
+        handle.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,button:0,buttons:0,clientX:rect.left+rect.width/2,clientY:rect.bottom-1,bubbles:true,cancelable:true}));
         assert(ed.textContent==='secondthirdfirst','block order');assert(document.querySelector('.block-drop-line').classList.contains('hidden'),'indicator cleared');
         await new Promise(r=>setTimeout(r,900));assert(testIPC.some(m=>m.action==='save_note'),'autosave');`);
     await test('AI endpoint, Bearer header and exact API errors', `
@@ -304,21 +306,14 @@ try {
     }
     try {
         await evaluate("reset('<p>first</p><p>second</p><p>third</p>','p')");
-        await evaluate("window.dragTrace=[];for(const type of ['mousedown','dragstart','dragend'])document.addEventListener(type,e=>dragTrace.push([type,e.target.id||e.target.tagName,e.defaultPrevented]),true)");
         const first=await evaluate('(()=>{const r=ed.firstChild.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
         await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...first});
         const handle=await evaluate('(()=>{const r=document.getElementById("block-drag-handle").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
         const target=await evaluate('(()=>{const r=ed.lastChild.getBoundingClientRect();return {x:r.x+r.width/2,y:r.bottom-1}})()');
-        await cdp('Input.setInterceptDrags',{enabled:true});
         await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...handle});
         await cdp('Input.dispatchMouseEvent',{type:'mousePressed',...handle,button:'left',clickCount:1});
         await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:handle.x+5,y:handle.y+5,buttons:1,button:'left'});
-        await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:handle.x+30,y:handle.y+30,buttons:1,button:'left'});
-        for(let i=0;i<20&&!dragData;++i)await new Promise(r=>setTimeout(r,50));
-        if(!dragData)throw Error('Native handle drag did not start: '+JSON.stringify(await evaluate('dragTrace')));
-        await cdp('Input.dispatchDragEvent',{type:'dragEnter',...target,data:dragData});
-        await cdp('Input.dispatchDragEvent',{type:'dragOver',...target,data:dragData});
-        await cdp('Input.dispatchDragEvent',{type:'drop',...target,data:dragData});
+        await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...target,buttons:1,button:'left'});
         await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',...target,button:'left',clickCount:1});
         await evaluate("assert(ed.textContent==='secondthirdfirst','native drag order')");
         console.log('PASS native mouse drag from gutter handle');

@@ -2,6 +2,7 @@
 #include <mach/mach.h>
 #include <cmath>
 #include <iostream>
+#include <fstream>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -38,7 +39,7 @@ static void SendInitState() {
     std::string md = StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", g_config.active_tab_id);
     payload["markdown"] = md;
     
-    g_webview.PostWebMessage(IPCBridge::Serialize(Actions::INIT_STATE, payload));
+    g_webview.PostWebMessage(IPCBridge::Serialize("init_state", payload));
 }
 
 static void HandleWebMessage(const std::string& raw_json) {
@@ -324,7 +325,7 @@ static void HandleWebMessage(const std::string& raw_json) {
             for (const auto& t : g_config.tabs) {
                 if (t.first == r.note_id) { note_title = t.second; break; }
             }
-            PlatformUtilsMac::ShowNotification(note_title, r.todo_text);
+            PlatformUtilsMac::ShowNotification(note_title, r.text);
         }
     }];
 }
