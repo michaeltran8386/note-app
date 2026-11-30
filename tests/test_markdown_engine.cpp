@@ -89,15 +89,16 @@ void test_table_serialization_and_parsing() {
 void test_gfm_pipe_table_parsing() {
     std::string md = "| Tiêu đề 1 | Tiêu đề 2 |\n"
                      "| --- | --- |\n"
-                     "| Giá trị A | Giá trị B |";
+                     "| Giá trị A<br>Dòng 2 | Giá trị B<br/>Dòng 3 |";
     std::string html = MarkdownEngine::ParseToHtml(md);
 
     ASSERT_TRUE(html.find("class=\"table-wrapper\"") != std::string::npos);
     ASSERT_TRUE(html.find("<table class=\"note-table\">") != std::string::npos);
     ASSERT_TRUE(html.find("Tiêu đề 1") != std::string::npos);
     ASSERT_TRUE(html.find("Tiêu đề 2") != std::string::npos);
-    ASSERT_TRUE(html.find("Giá trị A") != std::string::npos);
-    ASSERT_TRUE(html.find("Giá trị B") != std::string::npos);
+    ASSERT_TRUE(html.find("Giá trị A<br>Dòng 2") != std::string::npos);
+    ASSERT_TRUE(html.find("Giá trị B<br>Dòng 3") != std::string::npos);
+    ASSERT_TRUE(html.find("&lt;br") == std::string::npos);
     ASSERT_TRUE(html.find("col-resizer") != std::string::npos);
 }
 
@@ -231,10 +232,82 @@ void test_columns_block_passthrough_without_p() {
     ASSERT_TRUE(MarkdownEngine::ParseToHtml("<div class=\"evil\">x</div>").find("&lt;div") != std::string::npos);
 }
 
+void test_code_block_serialization_and_parsing() {
+    std::string md = "Giới thiệu:\n```cpp\nint x = 10;\nif (x < 20) return x;\n```\nKết thúc.";
+    std::string html = MarkdownEngine::ParseToHtml(md);
+    ASSERT_TRUE(html.find("<div class=\"block-code\" contenteditable=\"false\" data-lang=\"cpp\">") != std::string::npos);
+    ASSERT_TRUE(html.find("<pre data-lang=\"cpp\"><code contenteditable=\"true\" spellcheck=\"false\">int x = 10;\nif (x &lt; 20) return x;</code></pre>") != std::string::npos);
+    ASSERT_TRUE(html.find("<p>Kết thúc.</p>") != std::string::npos);
+
+    std::string serialized = MarkdownEngine::SerializeToMarkdown("Tab code", html);
+    ASSERT_TRUE(serialized.find("```cpp\nint x = 10;\nif (x < 20) return x;\n```") != std::string::npos);
+    ASSERT_TRUE(serialized.find("code-copy-btn") == std::string::npos);
+    ASSERT_TRUE(serialized.find("block-code") == std::string::npos);
+}
+
+void test_drawing_block_serialization_and_parsing() {
+    std::string md = "![drawing|100%|eyJ2IjoxfQ==](assets/draw_1.png)";
+    std::string html = MarkdownEngine::ParseToHtml(md);
+    ASSERT_TRUE(html.find("<div class=\"block-drawing\" contenteditable=\"false\" data-asset-src=\"assets/draw_1.png\" data-strokes-b64=\"eyJ2IjoxfQ==\">") != std::string::npos);
+    ASSERT_TRUE(html.find("drawing-preview-img") != std::string::npos);
+
+    std::string back = MarkdownEngine::SerializeToMarkdown("Tab draw", html);
+    ASSERT_TRUE(back.find("![drawing|100%|eyJ2IjoxfQ==](assets/draw_1.png)") != std::string::npos);
+    ASSERT_TRUE(back.find("drawing-edit-btn") == std::string::npos);
+}
+
+void test_toggle_block_serialization_and_parsing() {
+    std::string md = ":::toggle [closed] Mục thu gọn <script>alert(1)</script>\n"
+                     "- Việc 1\n"
+                     "- [ ] Todo con\n"
+                     ":::\n"
+                     "Sau toggle";
+    std::string html = MarkdownEngine::ParseToHtml(md);
+    ASSERT_TRUE(html.find("<div class=\"block-toggle\" contenteditable=\"false\" data-open=\"false\">") != std::string::npos);
+    ASSERT_TRUE(html.find("Mục thu gọn &lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos);
+    ASSERT_TRUE(html.find("<script>") == std::string::npos);
+    ASSERT_TRUE(html.find("<ul><li>Việc 1</li></ul>") != std::string::npos);
+    ASSERT_TRUE(html.find("Todo con") != std::string::npos);
+    ASSERT_TRUE(html.find("<p>Sau toggle</p>") != std::string::npos);
+
+    std::string back = MarkdownEngine::SerializeToMarkdown("Tab toggle", html);
+    ASSERT_TRUE(back.find(":::toggle [closed] Mục thu gọn <script>alert(1)</script>\n") != std::string::npos);
+    ASSERT_TRUE(back.find("- Việc 1\n") != std::string::npos);
+    ASSERT_TRUE(back.find("- [ ] Todo con\n") != std::string::npos);
+    ASSERT_TRUE(back.find("\n:::\nSau toggle") != std::string::npos);
+
+    // Open toggle + sibling toggle
+    std::string md_two = ":::toggle [open] A\nNội dung A\n:::\n:::toggle [open] B\nNội dung B\n:::";
+    std::string html_two = MarkdownEngine::ParseToHtml(md_two);
+    ASSERT_TRUE(html_two.find("block-toggle open") != std::string::npos);
+    std::string back_two = MarkdownEngine::SerializeToMarkdown("Two toggles", html_two);
+    ASSERT_TRUE(back_two.find(":::toggle [open] A\nNội dung A\n:::") != std::string::npos);
+    ASSERT_TRUE(back_two.find(":::toggle [open] B\nNội dung B\n:::") != std::string::npos);
+}
+
+void test_inline_markdown_roundtrip() {
+    std::string md = "Dùng **đậm**, *nghiêng*, ~~gạch~~ và `code <script>` ngay hôm nay.\n!> Callout **quan trọng**";
+    std::string html = MarkdownEngine::ParseToHtml(md);
+    ASSERT_TRUE(html.find("<strong>đậm</strong>") != std::string::npos);
+    ASSERT_TRUE(html.find("<em>nghiêng</em>") != std::string::npos);
+    ASSERT_TRUE(html.find("<del>gạch</del>") != std::string::npos);
+    ASSERT_TRUE(html.find("<code class=\"inline-code\">code &lt;script&gt;</code>") != std::string::npos);
+    ASSERT_TRUE(html.find("<script>") == std::string::npos);
+    ASSERT_TRUE(html.find("block-callout") != std::string::npos);
+
+    std::string back = MarkdownEngine::SerializeToMarkdown("Inline", html);
+    ASSERT_TRUE(back.find("Dùng **đậm**, *nghiêng*, ~~gạch~~ và `code <script>` ngay hôm nay.") != std::string::npos);
+    ASSERT_TRUE(back.find("> [!NOTE]\n> Callout **quan trọng**") != std::string::npos);
+}
+
 int main() {
     std::cout << "Running Markdown Engine Tests..." << std::endl;
     test_user_text_is_escaped();
     test_columns_block_passthrough_without_p();
+    test_code_block_serialization_and_parsing();
+    test_drawing_block_serialization_and_parsing();
+    test_toggle_block_serialization_and_parsing();
+    test_inline_markdown_roundtrip();
     test_serialize_todos_and_text();
     test_serialize_images_with_dimensions();
     test_parse_to_html();

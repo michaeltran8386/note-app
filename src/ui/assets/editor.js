@@ -5,12 +5,35 @@
     let saveTimeout = null;
     let pendingImages = [];
     let selectedImage = null;
+    const recentlyClosedTabs = [];
+
+    // Theme Dark/Light (bảng màu theo hub-web globals.css)
+    function applyTheme(theme) {
+        const next = theme === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("notelocal_theme", next); } catch (_) {}
+        return next;
+    }
+    function toggleTheme() {
+        const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+        const next = applyTheme(cur === "light" ? "dark" : "light");
+        if (typeof showToast === "function") {
+            showToast(next === "light" ? "Đã chuyển sang Giao diện Sáng" : "Đã chuyển sang Giao diện Tối", 2000);
+        }
+        return next;
+    }
+    try {
+        applyTheme(localStorage.getItem("notelocal_theme") || "dark");
+    } catch (_) {
+        applyTheme("dark");
+    }
+    window.toggleNoteLocalTheme = toggleTheme;
 
     const editorContainer = document.getElementById("editor-container");
     const editor = document.getElementById("editor");
     window.addEventListener("contextmenu", (e) => {
-        // Ô nhập (token, API key, URL…) cần menu chuột phải để dán.
-        if (e.target.closest("table, #table-context-menu, input, textarea")) return;
+        // Table có menu riêng; editor & input/textarea dùng #editor-context-menu
+        if (e.target.closest("table, #table-context-menu, #editor, #editor-container, input, textarea")) return;
         e.preventDefault();
     });
 
@@ -132,18 +155,55 @@
 
     function handleIPC(action, payload) {
         if (action === "init_state") {
-            tabs = payload.tabs || [{ id: "tab_default", title: "Ghi chú mới" }];
-            currentTabId = payload.active_tab_id || tabs[0].id;
+            const diskTabs = payload.tabs || [{ id: "tab_default", title: "Ghi chú mới" }];
+            const roList = Array.from(readonlyTabs.values()).map(r => ({ id: r.id, title: r.displayTitle }));
+            tabs = [...diskTabs, ...roList];
+            if (!isReadOnlyTab(currentTabId)) {
+                currentTabId = payload.active_tab_id || tabs[0].id;
+            }
             isPinned = payload.always_on_top || false;
             btnPin.classList.toggle("pinned", isPinned);
 
             renderTabs();
-            editor.innerHTML = payload.content_html || "<p><br></p>";
+            if (isReadOnlyTab(currentTabId)) {
+                const ro = readonlyTabs.get(currentTabId);
+                if (ro) {
+                    applyReadOnlyMode(true, ro.fileTitle);
+                    editor.innerHTML = ro.content_html || "<p><br></p>";
+                }
+            } else {
+                applyReadOnlyMode(false);
+                editor.innerHTML = payload.content_html || "<p><br></p>";
+            }
             setupCheckboxListeners();
             setupAllTables();
             setupAllLinks();
+            if (typeof updateEditorStats === "function") updateEditorStats();
             hideImageResizer();
             applyMverseView(payload);
+        } else if (action === "open_external_file_result") {
+            openReadOnlyFileTab(payload);
+        } else if (action === "open_external_file_error") {
+            showToast(payload.error || "Không mở được tệp tin.", 3000);
+        } else if (action === "sync_tabs") {
+            const diskTabs = payload.tabs || [];
+            const roList = Array.from(readonlyTabs.values()).map(r => ({ id: r.id, title: r.displayTitle }));
+            tabs = [...diskTabs, ...roList];
+            if (!isReadOnlyTab(currentTabId) && !tabs.some(t => t.id === currentTabId)) {
+                currentTabId = payload.active_tab_id || (tabs[0] ? tabs[0].id : "tab_default");
+                sendIPC("switch_tab", { tab_id: currentTabId });
+            }
+            renderTabs();
+        } else if (action === "sync_note_content") {
+            if (payload.tab_id === currentTabId && !isReadOnlyTab(currentTabId) && !isGlobalComposing && (Date.now() - lastLocalEditAt > 900)) {
+                const nextHtml = payload.content_html || "<p><br></p>";
+                if (editor.innerHTML !== nextHtml) {
+                    editor.innerHTML = nextHtml;
+                    setupCheckboxListeners();
+                    setupAllTables();
+                    setupAllLinks();
+                }
+            }
         } else if (action === "mverse_list_result") {
             renderMverseNotes(payload);
         } else if (action === "mverse_import_list_result") {
@@ -177,6 +237,10 @@
             if (img && img.parentNode) {
                 img.dataset.assetSrc = payload.path;
                 img.src = fullUrl;
+                const drawBlock = img.closest(".block-drawing");
+                if (drawBlock) {
+                    drawBlock.dataset.assetSrc = payload.path;
+                }
             } else if (!img) {
                 const added = insertImage(fullUrl);
                 if (added) added.dataset.assetSrc = payload.path;
@@ -223,6 +287,20 @@
                 sendIPC("copy_to_clipboard", { text: shareShortUrlInput.value });
                 showToast("Đã tạo & sao chép link chia sẻ vào Clipboard!", 3500);
             }
+        } else if (action === "system_health_result") {
+            const setTxt = (id, val) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = String(val);
+            };
+            setTxt("health-ram", `${payload.ram_mb ?? 0} MB`);
+            setTxt("health-tabs", payload.tabs_count ?? 0);
+            setTxt("health-indexed", payload.indexed_count ?? 0);
+            setTxt("health-backups", payload.backup_count ?? 0);
+            setTxt("health-trash", payload.trash_count ?? 0);
+            const updatedEl = document.getElementById("health-updated-at");
+            if (updatedEl) {
+                updatedEl.textContent = `Cập nhật lúc ${new Date().toLocaleTimeString()} • Khôi phục tab vừa xóa: Ctrl + Shift + T`;
+            }
         } else if (action === "resolve_url_result") {
             const reqId = payload.req_id;
             if (reqId && pendingUrlResolvers[reqId]) {
@@ -242,6 +320,15 @@
             const overdue = editor.querySelector(".reminder-badge.overdue, .reminder-badge");
             if (overdue) {
                 overdue.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+        } else if (action === "search_notes_result") {
+            if (!tabSearchModal || tabSearchModal.classList.contains("hidden")) return;
+            const currentQ = (tabSearchInput?.value || "").trim().toLowerCase();
+            const respQ = (payload.query || "").trim().toLowerCase();
+            if (currentQ !== respQ || !currentQ) return;
+            const results = Array.isArray(payload.results) ? payload.results : [];
+            if (results.length > 0 && typeof renderFullTextSearchResults === "function") {
+                renderFullTextSearchResults(results);
             }
         }
     }
@@ -286,10 +373,163 @@
         return listLines;
     }
 
-    // Tuần tự hóa DOM sang Markdown chuẩn xác 100% không làm xáo trộn thứ tự
-    function serializeEditorToMarkdown() {
+    // Helper chuyển đổi giữa DOM và Markdown cho Code Block (.block-code) và Bản vẽ (.block-drawing)
+    function extractCodeBlockText(codeEl) {
+        if (!codeEl) return "";
+        const clone = codeEl.cloneNode(true);
+        clone.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+        clone.querySelectorAll("div, p").forEach(el => {
+            if (el.previousSibling) el.before("\n");
+        });
+        return (clone.textContent || "").replace(/\r\n/g, "\n").replace(/\u00a0/g, " ").replace(/\n+$/g, "");
+    }
+
+    function createCodeBlockElement(lang = "text", initialCode = "") {
+        const cleanLang = (lang || "text").trim() || "text";
+        const wrap = document.createElement("div");
+        wrap.className = "block-code";
+        wrap.contentEditable = "false";
+        wrap.dataset.lang = cleanLang;
+
+        const header = document.createElement("div");
+        header.className = "code-header";
+
+        const badge = document.createElement("span");
+        badge.className = "code-lang-badge";
+        badge.title = "Nhấn để đổi ngôn ngữ";
+        badge.textContent = cleanLang;
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "code-copy-btn";
+        copyBtn.title = "Sao chép mã";
+        copyBtn.textContent = "Copy";
+
+        header.appendChild(badge);
+        header.appendChild(copyBtn);
+
+        const pre = document.createElement("pre");
+        pre.dataset.lang = cleanLang;
+        const code = document.createElement("code");
+        code.contentEditable = "true";
+        code.spellcheck = false;
+        if (initialCode && initialCode.length > 0) {
+            code.textContent = initialCode;
+        } else {
+            code.innerHTML = "<br>";
+        }
+        pre.appendChild(code);
+
+        wrap.appendChild(header);
+        wrap.appendChild(pre);
+        return wrap;
+    }
+
+    function serializeCodeBlockNode(node) {
+        const pre = node.tagName && node.tagName.toUpperCase() === "PRE" ? node : node.querySelector("pre");
+        const lang = (node.dataset && node.dataset.lang) || (pre && pre.dataset && pre.dataset.lang) || "";
+        const codeEl = (pre && pre.querySelector("code")) || pre || node;
+        const body = extractCodeBlockText(codeEl);
+        return "```" + lang + "\n" + body + "\n```";
+    }
+
+    function serializeDrawingBlockNode(node) {
+        const img = node.querySelector("img");
+        let assetSrc = (node.dataset && node.dataset.assetSrc) || (img && img.dataset && img.dataset.assetSrc) || "";
+        if (!assetSrc && img && img.src && img.src.includes("assets/")) {
+            assetSrc = img.src.substring(img.src.indexOf("assets/"));
+        }
+        if (!assetSrc) return "";
+        const width = (img && img.style && img.style.width) ? img.style.width : "100%";
+        const strokesB64 = (node.dataset && node.dataset.strokesB64) ? node.dataset.strokesB64.replace(/[^A-Za-z0-9+/=]/g, "") : "";
+        return strokesB64
+            ? `![drawing|${width}|${strokesB64}](${assetSrc})`
+            : `![drawing|${width}](${assetSrc})`;
+    }
+
+    function createToggleBlockElement(title = "", bodyHtml = "<p><br></p>", isOpen = true) {
+        const wrap = document.createElement("div");
+        wrap.className = "block-toggle" + (isOpen ? " open" : "");
+        wrap.contentEditable = "false";
+        wrap.dataset.open = isOpen ? "true" : "false";
+
+        const header = document.createElement("div");
+        header.className = "toggle-header";
+
+        const arrowBtn = document.createElement("button");
+        arrowBtn.type = "button";
+        arrowBtn.className = "toggle-arrow-btn";
+        arrowBtn.title = "Đóng/Mở nội dung";
+        arrowBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        const icon = document.createElement("span");
+        icon.className = "toggle-arrow-icon";
+        icon.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 2.25L9.5 6L3.5 9.75Z" fill="currentColor"/></svg>';
+        arrowBtn.appendChild(icon);
+
+        const summary = document.createElement("div");
+        summary.className = "toggle-summary";
+        summary.contentEditable = "true";
+        summary.dataset.placeholder = "Tiêu đề mục thu gọn...";
+        if (title && title.trim()) {
+            summary.textContent = title.trim();
+        } else {
+            summary.innerHTML = "<br>";
+        }
+
+        header.appendChild(arrowBtn);
+        header.appendChild(summary);
+
+        const body = document.createElement("div");
+        body.className = "toggle-body";
+        body.contentEditable = "true";
+        body.dataset.placeholder = "Viết nội dung bên trong...";
+        body.innerHTML = bodyHtml && bodyHtml.trim() ? bodyHtml : "<p><br></p>";
+
+        wrap.appendChild(header);
+        wrap.appendChild(body);
+        return wrap;
+    }
+    window.createToggleBlockElement = createToggleBlockElement;
+
+    function serializeInlineHtmlToMarkdown(el) {
+        if (!el) return "";
+        let out = "";
+        el.childNodes.forEach(child => {
+            if (child.nodeType === Node.TEXT_NODE) {
+                out += child.textContent;
+            } else if (child.nodeType === Node.ELEMENT_NODE) {
+                const t = child.tagName.toUpperCase();
+                if (t === "BR") return;
+                const inner = serializeInlineHtmlToMarkdown(child);
+                if (t === "STRONG" || t === "B") out += `**${inner}**`;
+                else if (t === "EM" || t === "I") out += `*${inner}*`;
+                else if (t === "DEL" || t === "S" || t === "STRIKE") out += `~~${inner}~~`;
+                else if (t === "CODE") out += `\`${inner}\``;
+                else out += inner;
+            }
+        });
+        return out;
+    }
+
+    function serializeToggleBlockNode(node) {
+        const isOpen = node.classList.contains("open") || node.dataset.open === "true";
+        const summary = node.querySelector(":scope > .toggle-header > .toggle-summary") || node.querySelector(".toggle-summary");
+        const body = node.querySelector(":scope > .toggle-body") || node.querySelector(".toggle-body");
+        const title = summary ? serializeInlineHtmlToMarkdown(summary).replace(/\r?\n/g, " ").trim() : "";
+        let bodyLines = body ? serializeNodeListToMarkdown(body.childNodes) : [];
+        while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1] === "") {
+            bodyLines.pop();
+        }
+        const state = isOpen ? "open" : "closed";
+        const bodyMd = bodyLines.join("\n").trimEnd();
+        return bodyMd
+            ? `:::toggle [${state}] ${title}\n${bodyMd}\n:::`
+            : `:::toggle [${state}] ${title}\n:::`;
+    }
+
+    function serializeNodeListToMarkdown(nodeList) {
         const lines = [];
-        const children = Array.from(editor.childNodes);
+        const children = Array.from(nodeList);
         for (const node of children) {
             if (node.nodeType === Node.TEXT_NODE) {
                 const txt = node.textContent.trim();
@@ -297,13 +537,25 @@
             } else if (node.nodeType === Node.ELEMENT_NODE) {
                 const tag = node.tagName.toUpperCase();
 
+                // 0.0. Toggle, Code Block & Drawing Canvas
+                if (node.classList && node.classList.contains("block-toggle")) {
+                    lines.push(serializeToggleBlockNode(node));
+                } else if ((node.classList && node.classList.contains("block-code")) || tag === "PRE") {
+                    lines.push(serializeCodeBlockNode(node));
+                } else if (node.classList && node.classList.contains("block-drawing")) {
+                    const drawMd = serializeDrawingBlockNode(node);
+                    if (drawMd) lines.push(drawMd);
+                }
                 // 0.1 Bố cục đa cột (Multi-column Layout kiểu Notion)
-                if (node.classList && node.classList.contains("block-columns")) {
+                else if (node.classList && node.classList.contains("block-columns")) {
                     lines.push(node.outerHTML);
                 }
                 // 0.2 Hộp lưu ý (Callout)
                 else if (node.classList && node.classList.contains("block-callout")) {
-                    const txt = node.querySelector(".callout-text")?.textContent?.trim() || node.textContent.replace(/^[💡ℹ️⚠️📌🔥]\s*/, "").trim();
+                    const calloutSpan = node.querySelector(".callout-text");
+                    const txt = calloutSpan
+                        ? serializeInlineHtmlToMarkdown(calloutSpan).trim()
+                        : node.textContent.replace(/^[💡ℹ️⚠️📌🔥✨]\s*/, "").trim();
                     lines.push(`> [!NOTE]\n> ${txt}`);
                 }
                 // 0. Bảng biểu (Table hoặc .table-wrapper) - Phải kiểm tra TRƯỚC các thẻ DIV / P
@@ -345,15 +597,15 @@
                 }
                 // 2. Headings
                 else if (tag === "H1") {
-                    lines.push(`# ${node.textContent.trim()}`);
+                    lines.push(`# ${serializeInlineHtmlToMarkdown(node).trim()}`);
                 } else if (tag === "H2") {
-                    lines.push(`## ${node.textContent.trim()}`);
+                    lines.push(`## ${serializeInlineHtmlToMarkdown(node).trim()}`);
                 } else if (tag === "H3") {
-                    lines.push(`### ${node.textContent.trim()}`);
+                    lines.push(`### ${serializeInlineHtmlToMarkdown(node).trim()}`);
                 }
                 // 3. Blockquote
                 else if (tag === "BLOCKQUOTE") {
-                    lines.push(`> ${node.textContent.trim()}`);
+                    lines.push(`> ${serializeInlineHtmlToMarkdown(node).trim()}`);
                 }
                 // 4. HR
                 else if (tag === "HR") {
@@ -399,7 +651,7 @@
                         }
                         lines.push(`- [${mark}] ${text}`);
                     } else {
-                        const clean = node.textContent.trim();
+                        const clean = serializeInlineHtmlToMarkdown(node).trim();
                         if (clean) {
                             lines.push(clean);
                         } else if (node.querySelector("br")) {
@@ -409,15 +661,23 @@
                 }
             }
         }
-        return lines.join("\n");
+        return lines;
+    }
+
+    // Tuần tự hóa DOM sang Markdown chuẩn xác 100% không làm xáo trộn thứ tự
+    function serializeEditorToMarkdown() {
+        return serializeNodeListToMarkdown(editor.childNodes).join("\n");
     }
     window.serializeEditorToMarkdown = serializeEditorToMarkdown;
 
     // Global IME Composition Listener (Bảo vệ gõ Tiếng Việt Telex/VNI không bị nhảy ký tự)
     let isGlobalComposing = false;
-    editor.addEventListener("compositionstart", () => { isGlobalComposing = true; });
+    let lastLocalEditAt = 0;
+    editor.addEventListener("input", () => { lastLocalEditAt = Date.now(); });
+    editor.addEventListener("compositionstart", () => { isGlobalComposing = true; lastLocalEditAt = Date.now(); });
     editor.addEventListener("compositionend", () => {
         isGlobalComposing = false;
+        lastLocalEditAt = Date.now();
         triggerSave();
     });
 
@@ -425,8 +685,52 @@
     // Tab M-VERSE ("mv_<uuid>"): nội dung chỉ từ API, native lưu bằng PATCH (B3.4).
     // Chỉ lưu khi đã tải thành công và chưa xung đột (D7, D8).
     const isMverseTab = (id) => typeof id === "string" && id.startsWith("mv_");
+    const isReadOnlyTab = (id) => typeof id === "string" && id.startsWith("ro_");
+    const readonlyTabs = new Map();
+    const readonlyBanner = document.getElementById("readonly-banner");
+    const readonlyBannerText = document.getElementById("readonly-banner-text");
+    const btnCopyReadOnlyToNote = document.getElementById("btn-copy-readonly-to-note");
+    const btnOpenFile = document.getElementById("btn-open-file");
+
+    function applyReadOnlyMode(enabled, fileTitle) {
+        editor.contentEditable = enabled ? "false" : "true";
+        if (readonlyBanner) {
+            readonlyBanner.classList.toggle("hidden", !enabled);
+        }
+        if (enabled && readonlyBannerText) {
+            readonlyBannerText.textContent = `🔒 Chế độ chỉ xem: ${fileTitle || "Tệp ngoài"}`;
+        }
+        const gutter = document.getElementById("block-gutter-controls");
+        if (enabled && gutter) gutter.classList.add("hidden");
+    }
+
+    function openReadOnlyFileTab(payload) {
+        const roId = "ro_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+        const fileTitle = payload.title || "Tệp chỉ xem";
+        const displayTitle = "🔒 " + fileTitle;
+        const roObj = {
+            id: roId,
+            fileTitle: fileTitle,
+            displayTitle: displayTitle,
+            path: payload.path || "",
+            markdown: payload.markdown || "",
+            content_html: payload.content_html || "<p><br></p>"
+        };
+        readonlyTabs.set(roId, roObj);
+        tabs.push({ id: roId, title: displayTitle });
+        currentTabId = roId;
+        renderTabs();
+        applyReadOnlyMode(true, fileTitle);
+        editor.innerHTML = roObj.content_html;
+        setupCheckboxListeners();
+        setupAllTables();
+        setupAllLinks();
+        hideImageResizer();
+    }
+    window.openReadOnlyFileTab = openReadOnlyFileTab;
+
     let mvState = { loaded: false, conflict: false, unsaved: false };
-    const canSaveCurrent = () => !isMverseTab(currentTabId) || (mvState.loaded && !mvState.conflict);
+    const canSaveCurrent = () => !isReadOnlyTab(currentTabId) && (!isMverseTab(currentTabId) || (mvState.loaded && !mvState.conflict));
 
     // Rời tab M-VERSE còn thay đổi chưa lưu/xung đột: hỏi trước (mở lại sẽ tải bản trên máy chủ).
     function confirmLeaveMverse(message) {
@@ -514,6 +818,18 @@
 
         currentTabId = newTabId;
         renderTabs();
+        if (isReadOnlyTab(newTabId)) {
+            const ro = readonlyTabs.get(newTabId);
+            if (ro) {
+                applyReadOnlyMode(true, ro.fileTitle);
+                editor.innerHTML = ro.content_html;
+                setupCheckboxListeners();
+                setupAllTables();
+                setupAllLinks();
+            }
+            return;
+        }
+        applyReadOnlyMode(false);
         if (isMverseTab(newTabId)) showMverseLoading();
         sendIPC("switch_tab", { tab_id: currentTabId });
     }
@@ -521,22 +837,56 @@
     function closeTab(tabId) {
         if (tabId === currentTabId && !confirmLeaveMverse()) return;
         hideImageResizer();
-        // Note M-VERSE: gửi nốt lần sửa cuối trước khi đóng tab (đóng tab không xóa note trên máy chủ).
         if (tabId === currentTabId && isMverseTab(tabId)) flushCurrentSave();
         if (saveTimeout) {
             clearTimeout(saveTimeout);
             saveTimeout = null;
         }
-        sendIPC("delete_tab", { tab_id: tabId });
+        if (isReadOnlyTab(tabId)) {
+            readonlyTabs.delete(tabId);
+        } else {
+            const closing = tabs.find(t => t.id === tabId);
+            if (closing && !isMverseTab(tabId)) {
+                recentlyClosedTabs.push({ id: closing.id, title: closing.title || "Ghi chú mới" });
+                if (recentlyClosedTabs.length > 20) recentlyClosedTabs.shift();
+            }
+            sendIPC("delete_tab", { tab_id: tabId });
+        }
         tabs = tabs.filter(t => t.id !== tabId);
         if (tabs.length === 0) {
-            tabs.push({ id: "tab_" + Date.now(), title: "Ghi chú mới" });
+            const freshId = "tab_" + Date.now();
+            tabs.push({ id: freshId, title: "Ghi chú mới" });
+            sendIPC("create_tab", { id: freshId, title: "Ghi chú mới" });
         }
         if (currentTabId === tabId) {
             currentTabId = tabs[0].id;
-            sendIPC("switch_tab", { tab_id: currentTabId });
+            if (isReadOnlyTab(currentTabId)) {
+                const ro = readonlyTabs.get(currentTabId);
+                if (ro) {
+                    applyReadOnlyMode(true, ro.fileTitle);
+                    editor.innerHTML = ro.content_html;
+                    setupCheckboxListeners();
+                    setupAllTables();
+                    setupAllLinks();
+                }
+            } else {
+                applyReadOnlyMode(false);
+                sendIPC("switch_tab", { tab_id: currentTabId });
+            }
         }
         renderTabs();
+    }
+
+    function restoreLastClosedTab() {
+        if (recentlyClosedTabs.length === 0) {
+            showToast("Không có tab nào vừa đóng để khôi phục.", 2000);
+            return false;
+        }
+        const last = recentlyClosedTabs.pop();
+        if (!last || !last.id) return false;
+        sendIPC("restore_tab", { tab_id: last.id, title: last.title });
+        showToast(`Đã khôi phục tab: ${last.title}`, 2500);
+        return true;
     }
 
     // Modal đổi tên Tab
@@ -928,15 +1278,15 @@
         if (!range.collapsed) return false;
         const node = range.startContainer;
         const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-        if (element.closest("li, .todo-item, pre, code, table")) return false;
-        let block = element.closest("#editor > p, #editor > div");
+        if (element.closest("li, .todo-item, pre, code, table, .toggle-summary")) return false;
+        let block = element.closest("#editor > p, #editor > div:not(.block-toggle), .toggle-body > p, .toggle-body > div");
         if (!block && node.parentNode !== editor) return false;
         const prefix = range.cloneRange();
         if (block) prefix.selectNodeContents(block);
         else prefix.selectNodeContents(node);
         prefix.setEnd(range.startContainer, range.startOffset);
         const marker = prefix.toString().replace(/\u00a0/g, " ");
-        const match = /^(?:([-*]) |(\[\]|\[ \]|- \[ \]) |(#{1,3}) |(>) |(---|\*\*\*)|(1\.) )$/.exec(marker);
+        const match = /^(?:([-*]) |(\[\]|\[ \]|- \[ \]) |(#{1,3}) |(!> )|(>> )|(>) |(---|\*\*\*)|(1\.) |```([a-zA-Z0-9_+-]*) )$/.exec(marker);
         if (!match) return false;
         prefix.deleteContents();
         if (!block) {
@@ -945,14 +1295,56 @@
             block.appendChild(node);
         }
         let replacement, caret;
-        if (match[1] || match[6]) {
-            replacement = document.createElement(match[6] ? "ol" : "ul");
+        if (match[9] !== undefined) {
+            replacement = createCodeBlockElement(match[9] || "text", block.textContent.trim());
+            caret = replacement.querySelector("code");
+            block.replaceWith(replacement);
+            if (!replacement.nextElementSibling) {
+                const afterP = document.createElement("p");
+                afterP.innerHTML = "<br>";
+                replacement.after(afterP);
+            }
+            if (caret) collapseCaret(caret);
+            return true;
+        } else if (match[4]) {
+            replacement = document.createElement("div");
+            replacement.className = "block-callout";
+            replacement.style.cssText = "background:rgba(56,189,248,0.08); border-left:3px solid #38bdf8; border-radius:6px; padding:10px 14px; margin:8px 0; font-size:14px; color:#e2e8f0; display:flex; align-items:center; gap:8px;";
+            const iconBtn = document.createElement("button");
+            iconBtn.type = "button";
+            iconBtn.className = "callout-icon-btn";
+            iconBtn.title = "Đổi biểu tượng";
+            iconBtn.textContent = "💡";
+            const textSpan = document.createElement("span");
+            textSpan.className = "callout-text";
+            textSpan.contentEditable = "true";
+            while (block.firstChild) textSpan.appendChild(block.firstChild);
+            if (!textSpan.firstChild) textSpan.innerHTML = "<br>";
+            replacement.appendChild(iconBtn);
+            replacement.appendChild(textSpan);
+            block.replaceWith(replacement);
+            collapseCaret(textSpan);
+            return true;
+        } else if (match[5]) {
+            const summaryText = block.textContent.trim();
+            replacement = createToggleBlockElement(summaryText, "<p><br></p>", true);
+            block.replaceWith(replacement);
+            if (!replacement.nextElementSibling && replacement.parentNode === editor) {
+                const afterP = document.createElement("p");
+                afterP.innerHTML = "<br>";
+                replacement.after(afterP);
+            }
+            caret = replacement.querySelector(".toggle-summary");
+            if (caret) collapseCaret(caret);
+            return true;
+        } else if (match[1] || match[8]) {
+            replacement = document.createElement(match[8] ? "ol" : "ul");
             caret = replacement.appendChild(document.createElement("li"));
         } else if (match[2]) {
             const todo = createTodoElement("");
             replacement = todo.div;
             caret = todo.span;
-        } else if (match[5]) {
+        } else if (match[7]) {
             replacement = document.createElement("hr");
             caret = document.createElement("p");
         } else {
@@ -962,15 +1354,63 @@
         while (block.firstChild) caret.appendChild(block.firstChild);
         if (!caret.firstChild) caret.innerHTML = "<br>";
         const previous = block.previousElementSibling;
-        if ((match[1] || match[6]) && previous?.tagName === replacement.tagName) {
+        if ((match[1] || match[8]) && previous?.tagName === replacement.tagName) {
             previous.appendChild(caret);
             block.remove();
         } else {
             block.replaceWith(replacement);
         }
-        if (match[5]) replacement.after(caret);
+        if (match[7]) replacement.after(caret);
         collapseCaret(caret);
         return true;
+    }
+
+    function expandInlineMarkdown(range) {
+        if (!range || !range.collapsed) return false;
+        const node = range.startContainer;
+        if (!node || node.nodeType !== Node.TEXT_NODE) return false;
+        const el = node.parentElement;
+        if (!el || el.closest("pre, code, .block-code")) return false;
+        const offset = range.startOffset;
+        const before = node.textContent.slice(0, offset).replace(/\u00a0/g, " ");
+        if (!before.endsWith(" ")) return false;
+
+        const rules = [
+            { re: /`([^`\n]+)` $/, tag: "code", cls: "inline-code" },
+            { re: /\*\*([^\*\n]+)\*\* $/, tag: "strong" },
+            { re: /~~([^~\n]+)~~ $/, tag: "del" },
+            { re: /(?:^|[^\*])\*([^\*\s][^\*\n]*?[^\*\s]|[^\*\s])\* $/, tag: "em", preservePrefix: true }
+        ];
+        for (const r of rules) {
+            const m = r.re.exec(before);
+            if (!m) continue;
+            const fullMatch = m[0];
+            const innerText = m[1];
+            let startIdx = m.index;
+            if (r.preservePrefix && fullMatch[0] !== "*") {
+                startIdx += 1;
+            }
+            const replaceRange = document.createRange();
+            replaceRange.setStart(node, startIdx);
+            replaceRange.setEnd(node, offset);
+            replaceRange.deleteContents();
+
+            const formatted = document.createElement(r.tag);
+            if (r.cls) formatted.className = r.cls;
+            formatted.textContent = innerText;
+            const spaceNode = document.createTextNode("\u00a0");
+            replaceRange.insertNode(spaceNode);
+            replaceRange.insertNode(formatted);
+
+            const sel = window.getSelection();
+            const nextRange = document.createRange();
+            nextRange.setStart(spaceNode, 1);
+            nextRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+            return true;
+        }
+        return false;
     }
 
     // Chèn Todo Item mới
@@ -1047,7 +1487,7 @@
         if (!sel.rangeCount) return;
         const range = sel.getRangeAt(0);
 
-        if (expandMarkdownBlock(range)) {
+        if (expandMarkdownBlock(range) || expandInlineMarkdown(range)) {
             triggerSave();
             return;
         }
@@ -1141,6 +1581,271 @@
         const sel = window.getSelection();
         if (!sel.rangeCount || e.isComposing || e.defaultPrevented) return;
         const range = sel.getRangeAt(0);
+
+        // -1. Xử lý phím trong Code Block (.block-code code) hoặc Enter sau ```lang
+        const codeEl = range.startContainer.nodeType === Node.TEXT_NODE
+            ? range.startContainer.parentElement?.closest(".block-code code")
+            : range.startContainer.closest?.(".block-code code");
+        if (codeEl) {
+            const blockCode = codeEl.closest(".block-code");
+            if (e.key === "Tab") {
+                e.preventDefault();
+                document.execCommand("insertText", false, "  ");
+                triggerSave();
+                return;
+            }
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+                e.preventDefault();
+                const nextP = document.createElement("p");
+                nextP.innerHTML = "<br>";
+                blockCode?.after(nextP);
+                collapseCaret(nextP);
+                triggerSave();
+                return;
+            }
+            if (e.key === "Enter") {
+                e.preventDefault();
+                document.execCommand("insertText", false, "\n");
+                triggerSave();
+                return;
+            }
+            if (e.key === "Backspace" && extractCodeBlockText(codeEl) === "") {
+                e.preventDefault();
+                const p = document.createElement("p");
+                p.innerHTML = "<br>";
+                blockCode?.replaceWith(p);
+                collapseCaret(p);
+                triggerSave();
+                return;
+            }
+            return;
+        }
+
+        // -0.5. Xử lý phím trong Toggle Block (.toggle-summary & .toggle-body)
+        const startNodeEl = range.startContainer.nodeType === Node.TEXT_NODE
+            ? range.startContainer.parentElement
+            : range.startContainer;
+        const toggleSummaryEl = startNodeEl?.closest?.(".toggle-summary");
+        if (toggleSummaryEl) {
+            const toggleBlock = toggleSummaryEl.closest(".block-toggle");
+            const toggleBodyEl = toggleBlock?.querySelector(":scope > .toggle-body") || toggleBlock?.querySelector(".toggle-body");
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+                e.preventDefault();
+                const nextP = document.createElement("p");
+                nextP.innerHTML = "<br>";
+                toggleBlock?.after(nextP);
+                collapseCaret(nextP);
+                triggerSave();
+                return;
+            }
+            if (e.key === "Enter") {
+                e.preventDefault();
+                if (toggleBlock) {
+                    toggleBlock.classList.add("open");
+                    toggleBlock.dataset.open = "true";
+                    const btn = toggleBlock.querySelector(":scope > .toggle-header > .toggle-arrow-btn");
+                    if (btn) btn.setAttribute("aria-expanded", "true");
+                }
+                if (toggleBodyEl) {
+                    if (!toggleBodyEl.firstChild) toggleBodyEl.innerHTML = "<p><br></p>";
+                    const targetEl = toggleBodyEl.querySelector("p, li, div") || toggleBodyEl;
+                    collapseCaret(targetEl);
+                }
+                triggerSave();
+                return;
+            }
+            if (e.key === "Backspace" && toggleSummaryEl.textContent.trim() === "" && (!toggleBodyEl || toggleBodyEl.textContent.trim() === "")) {
+                e.preventDefault();
+                const p = document.createElement("p");
+                p.innerHTML = "<br>";
+                toggleBlock?.replaceWith(p);
+                collapseCaret(p);
+                triggerSave();
+                return;
+            }
+            return;
+        }
+
+        const toggleBodyActive = startNodeEl?.closest?.(".toggle-body");
+        if (toggleBodyActive) {
+            const toggleBlock = toggleBodyActive.closest(".block-toggle");
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                const nextP = document.createElement("p");
+                nextP.innerHTML = "<br>";
+                toggleBlock?.after(nextP);
+                collapseCaret(nextP);
+                triggerSave();
+                return;
+            }
+            if (e.key === "Enter" && !e.shiftKey && range.collapsed) {
+                const lineBlock = startNodeEl?.closest?.(".toggle-body > p, .toggle-body > div");
+                if (lineBlock && !lineBlock.nextElementSibling && lineBlock.textContent.trim() === "" && toggleBodyActive.children.length > 1) {
+                    e.preventDefault();
+                    lineBlock.remove();
+                    let nextOut = toggleBlock?.nextElementSibling;
+                    if (!nextOut || nextOut.tagName !== "P" || nextOut.textContent.trim() !== "") {
+                        nextOut = document.createElement("p");
+                        nextOut.innerHTML = "<br>";
+                        toggleBlock?.after(nextOut);
+                    }
+                    collapseCaret(nextOut);
+                    triggerSave();
+                    return;
+                }
+            }
+            if (e.key === "Backspace" && range.collapsed && toggleBodyActive.textContent.trim() === "") {
+                const summaryEl = toggleBlock?.querySelector(":scope > .toggle-header > .toggle-summary");
+                if (summaryEl) {
+                    e.preventDefault();
+                    const r = document.createRange();
+                    r.selectNodeContents(summaryEl);
+                    r.collapse(false);
+                    sel.removeAllRanges();
+                    sel.addRange(r);
+                    return;
+                }
+            }
+        }
+
+        // -0.4. Điều hướng ArrowUp / ArrowDown mượt mà xuyên qua ranh giới contenteditable="false" của .block-toggle
+        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.shiftKey && !e.altKey && range.collapsed) {
+            const placeCaretAt = (el, atEnd) => {
+                if (!el) return false;
+                el.focus();
+                const r = document.createRange();
+                r.selectNodeContents(el);
+                r.collapse(!atEnd);
+                sel.removeAllRanges();
+                sel.addRange(r);
+                return true;
+            };
+            const isAtEdge = (containerEl, atEnd) => {
+                if (!containerEl) return false;
+                const probe = document.createRange();
+                probe.selectNodeContents(containerEl);
+                if (atEnd) {
+                    probe.setStart(range.startContainer, range.startOffset);
+                } else {
+                    probe.setEnd(range.startContainer, range.startOffset);
+                }
+                return probe.toString().replace(/\u00a0/g, " ").trim().length === 0;
+            };
+
+            if (toggleSummaryEl) {
+                const tb = toggleSummaryEl.closest(".block-toggle");
+                const tBody = tb?.querySelector(":scope > .toggle-body");
+                if (e.key === "ArrowDown" && isAtEdge(toggleSummaryEl, true)) {
+                    e.preventDefault();
+                    if (tb?.classList.contains("open") && tBody) {
+                        placeCaretAt(tBody.querySelector("p, li, div") || tBody, false);
+                    } else if (tb?.nextElementSibling) {
+                        placeCaretAt(tb.nextElementSibling, false);
+                    }
+                    return;
+                }
+                if (e.key === "ArrowUp" && isAtEdge(toggleSummaryEl, false) && tb?.previousElementSibling) {
+                    e.preventDefault();
+                    const prev = tb.previousElementSibling;
+                    if (prev.classList?.contains("block-toggle")) {
+                        const prevTarget = prev.classList.contains("open")
+                            ? (prev.querySelector(":scope > .toggle-body > :last-child") || prev.querySelector(":scope > .toggle-body"))
+                            : prev.querySelector(":scope > .toggle-header > .toggle-summary");
+                        placeCaretAt(prevTarget, true);
+                    } else {
+                        placeCaretAt(prev, true);
+                    }
+                    return;
+                }
+            } else if (toggleBodyActive) {
+                const tb = toggleBodyActive.closest(".block-toggle");
+                const tSummary = tb?.querySelector(":scope > .toggle-header > .toggle-summary");
+                if (e.key === "ArrowUp" && isAtEdge(toggleBodyActive, false) && tSummary) {
+                    e.preventDefault();
+                    placeCaretAt(tSummary, true);
+                    return;
+                }
+                if (e.key === "ArrowDown" && isAtEdge(toggleBodyActive, true)) {
+                    e.preventDefault();
+                    if (tb?.nextElementSibling) {
+                        placeCaretAt(tb.nextElementSibling, false);
+                    } else {
+                        const nextP = document.createElement("p");
+                        nextP.innerHTML = "<br>";
+                        tb?.after(nextP);
+                        placeCaretAt(nextP, false);
+                    }
+                    return;
+                }
+            } else {
+                const topBlk = startNodeEl?.closest?.("#editor > *");
+                if (e.key === "ArrowDown" && topBlk?.nextElementSibling?.classList?.contains("block-toggle") && isAtEdge(topBlk, true)) {
+                    e.preventDefault();
+                    placeCaretAt(topBlk.nextElementSibling.querySelector(":scope > .toggle-header > .toggle-summary"), false);
+                    return;
+                }
+                if (e.key === "ArrowUp" && topBlk?.previousElementSibling?.classList?.contains("block-toggle") && isAtEdge(topBlk, false)) {
+                    e.preventDefault();
+                    const prevTb = topBlk.previousElementSibling;
+                    const target = prevTb.classList.contains("open")
+                        ? (prevTb.querySelector(":scope > .toggle-body > :last-child") || prevTb.querySelector(":scope > .toggle-body"))
+                        : prevTb.querySelector(":scope > .toggle-header > .toggle-summary");
+                    placeCaretAt(target, true);
+                    return;
+                }
+            }
+        }
+
+        if (e.key === "Enter" && !e.shiftKey) {
+            const startEl = range.startContainer.nodeType === Node.TEXT_NODE
+                ? range.startContainer.parentElement
+                : range.startContainer;
+            const curBlock = startEl?.closest?.("#editor > p, #editor > div:not(.block-toggle)");
+            const curText = (curBlock ? curBlock.textContent : range.startContainer.textContent || "").trim();
+            const toggleEnterMatch = /^>>(?:\s+(.*))?$/.exec(curText);
+            if (toggleEnterMatch && (!curBlock || (!curBlock.classList.contains("block-code") && !curBlock.classList.contains("todo-item") && !curBlock.closest(".block-toggle")))) {
+                e.preventDefault();
+                const tb = createToggleBlockElement(toggleEnterMatch[1] || "", "<p><br></p>", true);
+                if (curBlock) {
+                    curBlock.replaceWith(tb);
+                } else {
+                    const p = document.createElement("p");
+                    range.startContainer.before(p);
+                    range.startContainer.remove();
+                    p.replaceWith(tb);
+                }
+                if (!tb.nextElementSibling && tb.parentNode === editor) {
+                    const afterP = document.createElement("p");
+                    afterP.innerHTML = "<br>";
+                    tb.after(afterP);
+                }
+                const targetFocus = toggleEnterMatch[1] ? tb.querySelector(".toggle-body p, .toggle-body") : tb.querySelector(".toggle-summary");
+                if (targetFocus) collapseCaret(targetFocus);
+                triggerSave();
+                return;
+            }
+            const fenceMatch = /^```([a-zA-Z0-9_+-]*)$/.exec(curText);
+            if (fenceMatch && (!curBlock || (!curBlock.classList.contains("block-code") && !curBlock.classList.contains("todo-item")))) {
+                e.preventDefault();
+                const cb = createCodeBlockElement(fenceMatch[1] || "text", "");
+                if (curBlock) {
+                    curBlock.replaceWith(cb);
+                } else {
+                    const p = document.createElement("p");
+                    range.startContainer.before(p);
+                    range.startContainer.remove();
+                    p.replaceWith(cb);
+                }
+                if (!cb.nextElementSibling) {
+                    const afterP = document.createElement("p");
+                    afterP.innerHTML = "<br>";
+                    cb.after(afterP);
+                }
+                collapseCaret(cb.querySelector("code"));
+                triggerSave();
+                return;
+            }
+        }
 
         // 0. Xử lý phím Enter, Backspace, Tab trong danh sách LI (Bullet & Numbered Lists)
         const li = range.startContainer.parentElement?.closest("li") ||
@@ -1302,37 +2007,67 @@
             return;
         }
 
-        // Phím Backspace khi heading rỗng: chuyển về <p> thường
-        if (heading && e.key === "Backspace" && (heading.textContent.trim() === "" || heading.innerHTML === "<br>")) {
-            e.preventDefault();
+        // Phím Backspace ở đầu dòng (hoặc khi rỗng) trong Heading / Quote / Callout / To-Do -> hạ cấp về <p> giữ nguyên chữ
+        const isAtBlockStart = (containerEl) => {
+            if (!containerEl || !range.collapsed) return false;
+            try {
+                const probe = document.createRange();
+                probe.selectNodeContents(containerEl);
+                probe.setEnd(range.startContainer, range.startOffset);
+                return probe.toString().replace(/\u00a0/g, " ").length === 0;
+            } catch (_) {
+                return false;
+            }
+        };
+
+        const unwrapBlockToParagraph = (blockEl, contentSourceEl) => {
             const p = document.createElement("p");
-            p.innerHTML = "<br>";
-            heading.replaceWith(p);
-            const newRange = document.createRange();
-            newRange.setStart(p, 0);
-            newRange.collapse(true);
+            const src = contentSourceEl || blockEl;
+            while (src.firstChild) p.appendChild(src.firstChild);
+            if (!p.firstChild) p.innerHTML = "<br>";
+            blockEl.replaceWith(p);
+            const nr = document.createRange();
+            nr.setStart(p, 0);
+            nr.collapse(true);
             sel.removeAllRanges();
-            sel.addRange(newRange);
+            sel.addRange(nr);
             triggerSave();
+        };
+
+        if (heading && e.key === "Backspace" && (heading.textContent.trim() === "" || heading.innerHTML === "<br>" || isAtBlockStart(heading))) {
+            e.preventDefault();
+            unwrapBlockToParagraph(heading);
             return;
         }
 
-        // 2. Phím Enter trong Blockquote: nếu rỗng thì thoát blockquote
+        // 2. Phím Enter trong Blockquote hoặc Backspace ở đầu Blockquote -> hạ cấp về <p> giữ nguyên chữ
         const bq = range.startContainer.parentElement?.closest("blockquote") ||
                    (range.startContainer.tagName === "BLOCKQUOTE" ? range.startContainer : null);
 
-        if (bq && range.collapsed && (e.key === "Enter" || e.key === "Backspace") && (bq.textContent.trim() === "" || bq.innerHTML === "<br>")) {
+        if (bq && range.collapsed && ((e.key === "Enter" && (bq.textContent.trim() === "" || bq.innerHTML === "<br>")) || (e.key === "Backspace" && (bq.textContent.trim() === "" || isAtBlockStart(bq))))) {
             e.preventDefault();
-            const p = document.createElement("p");
-            p.innerHTML = "<br>";
-            bq.replaceWith(p);
-            const newRange = document.createRange();
-            newRange.setStart(p, 0);
-            newRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-            triggerSave();
+            unwrapBlockToParagraph(bq);
             return;
+        }
+
+        // 2.5. Backspace ở đầu Callout hoặc To-Do -> hạ cấp về <p> giữ nguyên chữ
+        const calloutEl = range.startContainer.parentElement?.closest(".block-callout");
+        if (calloutEl && e.key === "Backspace" && range.collapsed) {
+            const calloutSpan = calloutEl.querySelector(".callout-text") || calloutEl;
+            if (calloutSpan.textContent.trim() === "" || isAtBlockStart(calloutSpan)) {
+                e.preventDefault();
+                unwrapBlockToParagraph(calloutEl, calloutSpan);
+                return;
+            }
+        }
+        const todoEl = range.startContainer.parentElement?.closest(".todo-item");
+        if (todoEl && e.key === "Backspace" && range.collapsed) {
+            const todoSpan = todoEl.querySelector(".todo-text");
+            if (todoSpan && (todoSpan.textContent.trim() === "" || isAtBlockStart(todoSpan))) {
+                e.preventDefault();
+                unwrapBlockToParagraph(todoEl, todoSpan);
+                return;
+            }
         }
 
         // 3. Phím Enter khi vừa gõ xong link URL trên dòng
@@ -1693,10 +2428,25 @@
         return img;
     }
 
-    // Xử lý dán ảnh Ctrl+V từ clipboard mượt mà, không giật máy
+    // Xử lý dán ảnh Ctrl+V và dán văn bản thuần Ctrl+Shift+V
+    let forcePlainPasteOnce = false;
     document.addEventListener("paste", function(e) {
         const clipboardData = e.clipboardData || window.clipboardData;
         if (!clipboardData) return;
+
+        if (forcePlainPasteOnce) {
+            forcePlainPasteOnce = false;
+            const plain = clipboardData.getData("text/plain") || clipboardData.getData("text") || "";
+            if (plain && (document.activeElement === editor || editor.contains(document.activeElement))) {
+                e.preventDefault();
+                e.stopPropagation();
+                document.execCommand("insertText", false, plain);
+                triggerSave();
+                if (typeof updateEditorStats === "function") updateEditorStats();
+                showToast("Đã dán văn bản thuần!", 1500);
+                return;
+            }
+        }
 
         let imageFile = null;
 
@@ -1816,6 +2566,69 @@
 
                 const extracted = extractUrlsFromText(trimmedPaste);
                 const tableCell = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest("th, td");
+
+                // Xử lý dán bảng GFM Markdown Pipe Table (| Col 1 | Col 2 |) kèm hỗ trợ <br> xuống dòng trong ô
+                if (!tableCell && trimmedPaste.startsWith("|")) {
+                    const mdLines = trimmedPaste.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                    if (mdLines.length >= 2 && mdLines[0].startsWith("|") && mdLines[0].endsWith("|") && /^\|[\s:-]+\|/.test(mdLines[1]) && mdLines[1].includes("---")) {
+                        e.preventDefault();
+                        e.stopPropagation();
+
+                        const splitPipeRow = (row) => {
+                            const inner = row.slice(1, row.endsWith("|") ? -1 : row.length);
+                            return inner.split("|").map(c => c.trim());
+                        };
+                        const formatCell = (raw) => {
+                            return escapeHtml(raw).replace(/&lt;br\s*\/?&gt;/gi, "<br>") || "<br>";
+                        };
+
+                        const headers = splitPipeRow(mdLines[0]);
+                        const colCount = Math.max(1, headers.length);
+                        const dataRows = mdLines.slice(2).filter(l => l.startsWith("|")).map(splitPipeRow);
+
+                        const wrapper = createTableElement(1 + dataRows.length, colCount);
+                        const tbl = wrapper.querySelector("table.note-table");
+                        const ths = tbl.querySelectorAll("thead th");
+                        headers.forEach((h, idx) => {
+                            if (ths[idx]) {
+                                const resizer = ths[idx].querySelector(".col-resizer");
+                                ths[idx].innerHTML = formatCell(h);
+                                if (resizer) ths[idx].appendChild(resizer);
+                            }
+                        });
+                        const tbodyTrs = tbl.querySelectorAll("tbody tr");
+                        dataRows.forEach((cells, rIdx) => {
+                            const tr = tbodyTrs[rIdx];
+                            if (!tr) return;
+                            const tds = tr.querySelectorAll("td");
+                            for (let c = 0; c < colCount; c++) {
+                                if (tds[c]) {
+                                    tds[c].innerHTML = formatCell(cells[c] || "");
+                                }
+                            }
+                        });
+
+                        const targetBlock = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest("p, div, h1, h2, h3, blockquote");
+                        const afterP = document.createElement("p");
+                        afterP.innerHTML = "<br>";
+                        if (targetBlock && targetBlock !== editor && !targetBlock.textContent.trim()) {
+                            targetBlock.replaceWith(wrapper);
+                            wrapper.after(afterP);
+                        } else if (targetBlock && targetBlock !== editor) {
+                            targetBlock.after(wrapper);
+                            wrapper.after(afterP);
+                        } else {
+                            editor.appendChild(wrapper);
+                            wrapper.after(afterP);
+                        }
+
+                        setupAllTables();
+                        setupAllLinks();
+                        triggerSave();
+                        showToast("Đã chuyển bảng Markdown thành bảng NoteLocal!", 2500);
+                        return;
+                    }
+                }
 
                 // Điều kiện kích hoạt chèn link bookmark:
                 // 1. Dán nhiều link cùng lúc (extracted.length >= 2)
@@ -1970,16 +2783,15 @@
         tabSearchModal.classList.add("hidden");
     }
 
-    function renderTabSearchResults(query) {
-        const q = query.trim().toLowerCase();
-        filteredTabs = tabs.filter(t => t.title.toLowerCase().includes(q));
+    function renderSearchList(itemsList) {
+        filteredTabs = itemsList.map(r => ({ id: r.tab_id || r.id, title: r.title, snippet: r.snippet || "", match_type: r.match_type || "" }));
         searchSelectedIndex = 0;
         tabSearchResults.innerHTML = "";
 
         if (filteredTabs.length === 0) {
             const empty = document.createElement("div");
             empty.className = "search-result-item";
-            empty.textContent = "Không tìm thấy tab nào phù hợp";
+            empty.textContent = "Không tìm thấy ghi chú nào phù hợp";
             empty.style.color = "var(--text-subtle)";
             empty.style.pointerEvents = "none";
             tabSearchResults.appendChild(empty);
@@ -1990,14 +2802,31 @@
             const item = document.createElement("div");
             item.className = "search-result-item" + (idx === searchSelectedIndex ? " active" : "");
 
+            const mainCol = document.createElement("div");
+            mainCol.className = "search-result-main";
+
             const titleSpan = document.createElement("span");
+            titleSpan.className = "search-result-title";
             titleSpan.textContent = tab.title;
-            item.appendChild(titleSpan);
+            mainCol.appendChild(titleSpan);
+
+            if (tab.snippet) {
+                const snip = document.createElement("span");
+                snip.className = "search-result-snippet";
+                snip.textContent = tab.snippet;
+                mainCol.appendChild(snip);
+            }
+            item.appendChild(mainCol);
 
             if (tab.id === currentTabId) {
                 const tag = document.createElement("span");
                 tag.className = "search-result-tag";
                 tag.textContent = "Đang mở";
+                item.appendChild(tag);
+            } else if (tab.match_type && tab.match_type !== "title") {
+                const tag = document.createElement("span");
+                tag.className = "search-result-tag";
+                tag.textContent = tab.match_type === "todo" ? "To-Do" : (tab.match_type === "hashtag" ? "#Tag" : "Nội dung");
                 item.appendChild(tag);
             }
 
@@ -2008,6 +2837,20 @@
 
             tabSearchResults.appendChild(item);
         });
+    }
+
+    function renderFullTextSearchResults(results) {
+        renderSearchList(results);
+    }
+
+    function renderTabSearchResults(query) {
+        const qRaw = query.trim();
+        const q = qRaw.toLowerCase();
+        const titleMatches = tabs.filter(t => t.title.toLowerCase().includes(q));
+        renderSearchList(titleMatches);
+        if (qRaw.length > 0) {
+            sendIPC("search_notes", { query: qRaw });
+        }
     }
 
     function updateSearchSelectionUI() {
@@ -2123,7 +2966,14 @@
                     pane.classList.add("hidden");
                 }
             });
+            if (tab === "health") {
+                sendIPC("get_system_health", {});
+            }
         });
+    });
+
+    document.getElementById("btn-refresh-health")?.addEventListener("click", () => {
+        sendIPC("get_system_health", {});
     });
 
     // 3 Visual Choice Cards for AI Provider
@@ -2664,6 +3514,138 @@
             return;
         }
 
+        // Ctrl + Shift + T : Khôi phục tab vừa đóng từ Thùng rác
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "t" || e.key === "T")) {
+            e.preventDefault();
+            restoreLastClosedTab();
+            return;
+        }
+
+        // Ctrl + W : Đóng tab hiện tại
+        if ((e.ctrlKey || e.metaKey) && (e.key === "w" || e.key === "W")) {
+            e.preventDefault();
+            if (currentTabId && typeof closeTab === "function") {
+                closeTab(currentTabId);
+            }
+            return;
+        }
+
+        // Ctrl + O : Mở file ngoài ở chế độ Chỉ xem
+        if ((e.ctrlKey || e.metaKey) && (e.key === "o" || e.key === "O")) {
+            e.preventDefault();
+            sendIPC("open_external_file", {});
+            return;
+        }
+
+        // Ctrl + Z / Ctrl + Y / Ctrl + Shift + Z : Block-level Undo / Redo (nhường Canvas vẽ khi modal vẽ đang mở)
+        const drawModalEl = document.getElementById("draw-modal");
+        const isDrawModalOpen = drawModalEl && !drawModalEl.classList.contains("hidden");
+        if (isDrawModalOpen && (e.ctrlKey || e.metaKey)) {
+            const k = e.key.toLowerCase();
+            if (k === "z" && !e.shiftKey && window.__NoteLocalDraw?.undo) {
+                e.preventDefault();
+                window.__NoteLocalDraw.undo();
+                return;
+            }
+            if ((k === "y" || (k === "z" && e.shiftKey)) && window.__NoteLocalDraw?.redo) {
+                e.preventDefault();
+                window.__NoteLocalDraw.redo();
+                return;
+            }
+        }
+        if (!isDrawModalOpen && (e.ctrlKey || e.metaKey) && !isGlobalComposing) {
+            const k = e.key.toLowerCase();
+            if (k === "z" && !e.shiftKey && typeof performBlockUndo === "function" && performBlockUndo()) {
+                e.preventDefault();
+                return;
+            }
+            if ((k === "y" || (k === "z" && e.shiftKey)) && typeof performBlockRedo === "function" && performBlockRedo()) {
+                e.preventDefault();
+                return;
+            }
+        }
+
+        // Ctrl + L : Đổi giao diện Sáng / Tối (Dark / Light mode)
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "l" || e.key === "L")) {
+            e.preventDefault();
+            toggleTheme();
+            return;
+        }
+
+        // Ctrl + Shift + ArrowUp / ArrowDown : Di chuyển dòng/khối lên xuống bằng bàn phím
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            const activeEl = document.activeElement;
+            if (activeEl === editor || editor.contains(activeEl)) {
+                e.preventDefault();
+                if (typeof moveCurrentBlock === "function") {
+                    moveCurrentBlock(e.key === "ArrowUp" ? -1 : 1);
+                }
+                return;
+            }
+        }
+
+        // Ctrl + Shift + V : Đánh dấu dán văn bản thuần (strip HTML)
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "v" || e.key === "V")) {
+            forcePlainPasteOnce = true;
+            setTimeout(() => { forcePlainPasteOnce = false; }, 500);
+            return;
+        }
+
+        // Ctrl + E : Bật/tắt Inline Code cho đoạn đang chọn
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "e" || e.key === "E")) {
+            const activeEl = document.activeElement;
+            if (activeEl === editor || editor.contains(activeEl)) {
+                e.preventDefault();
+                if (typeof toggleInlineCodeSelection === "function") {
+                    toggleInlineCodeSelection();
+                }
+                return;
+            }
+        }
+
+        // Ctrl + K : Gắn / sửa liên kết cho đoạn đang chọn
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
+            const activeEl = document.activeElement;
+            if (activeEl === editor || editor.contains(activeEl)) {
+                e.preventDefault();
+                if (typeof openQuickLinkAtSelection === "function") {
+                    openQuickLinkAtSelection();
+                }
+                return;
+            }
+        }
+
+        // Ctrl + F / Ctrl + H : Tìm kiếm & Thay thế trong ghi chú
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F" || e.key === "h" || e.key === "H")) {
+            e.preventDefault();
+            if (typeof openFindReplaceBar === "function") {
+                openFindReplaceBar(e.key === "h" || e.key === "H");
+            }
+            return;
+        }
+
+        // Ctrl + D : Nhân bản block hiện tại (Notion style)
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "d" || e.key === "D")) {
+            const activeEl = document.activeElement;
+            if (activeEl === editor || editor.contains(activeEl)) {
+                e.preventDefault();
+                const sel = window.getSelection();
+                const anchor = sel && sel.rangeCount > 0
+                    ? (sel.anchorNode.nodeType === Node.TEXT_NODE ? sel.anchorNode.parentElement : sel.anchorNode)
+                    : null;
+                const blk = anchor?.closest?.("#editor li, #editor > *, .block-column > *");
+                if (blk && blk !== editor) {
+                    recordBlockUndoSnapshot();
+                    const clone = blk.cloneNode(true);
+                    blk.after(clone);
+                    setupCheckboxListeners();
+                    collapseCaret(clone);
+                    triggerSave();
+                }
+                return;
+            }
+        }
+
         // Ctrl + J : Bật/Tắt trợ lý AI (Notion AI)
         if (e.ctrlKey && (e.key === "j" || e.key === "J")) {
             e.preventDefault();
@@ -2675,7 +3657,13 @@
 
         // Escape: Đóng các modal đang mở
         if (e.key === "Escape") {
-            if (typeof closeAIPromptBar === "function" && document.getElementById("ai-prompt-bar") && !document.getElementById("ai-prompt-bar").classList.contains("hidden")) {
+            const findBar = document.getElementById("find-replace-bar");
+            if (findBar && !findBar.classList.contains("hidden")) {
+                findBar.classList.add("hidden");
+                editor.focus();
+            } else if (isDrawModalOpen && window.__NoteLocalDraw?.closeModal) {
+                window.__NoteLocalDraw.closeModal();
+            } else if (typeof closeAIPromptBar === "function" && document.getElementById("ai-prompt-bar") && !document.getElementById("ai-prompt-bar").classList.contains("hidden")) {
                 closeAIPromptBar();
             } else if (typeof closeSlashMenu === "function" && document.getElementById("slash-menu") && !document.getElementById("slash-menu").classList.contains("hidden")) {
                 closeSlashMenu();
@@ -2752,13 +3740,25 @@
             } else if (node.nodeType === Node.ELEMENT_NODE) {
                 const tag = node.tagName.toUpperCase();
 
+                // 0.0 Toggle, Code Block & Drawing Canvas
+                if (node.classList && node.classList.contains("block-toggle")) {
+                    lines.push(serializeToggleBlockNode(node));
+                } else if ((node.classList && node.classList.contains("block-code")) || tag === "PRE") {
+                    lines.push(serializeCodeBlockNode(node));
+                } else if (node.classList && node.classList.contains("block-drawing")) {
+                    const drawMd = serializeDrawingBlockNode(node);
+                    if (drawMd) lines.push(drawMd);
+                }
                 // 0.1 Bố cục đa cột (Multi-column Layout kiểu Notion)
-                if (node.classList && node.classList.contains("block-columns")) {
+                else if (node.classList && node.classList.contains("block-columns")) {
                     lines.push(node.outerHTML);
                 }
                 // 0.2 Hộp lưu ý (Callout)
                 else if (node.classList && node.classList.contains("block-callout")) {
-                    const txt = node.querySelector(".callout-text")?.textContent?.trim() || node.textContent.replace(/^[💡ℹ️⚠️📌🔥]\s*/, "").trim();
+                    const calloutSpan = node.querySelector(".callout-text");
+                    const txt = calloutSpan
+                        ? serializeInlineHtmlToMarkdown(calloutSpan).trim()
+                        : node.textContent.replace(/^[💡ℹ️⚠️📌🔥✨]\s*/, "").trim();
                     lines.push(`> [!NOTE]\n> ${txt}`);
                 }
                 // 0. Bảng biểu (Table hoặc .table-wrapper) - Phải kiểm tra TRƯỚC các thẻ DIV / P
@@ -3217,14 +4217,26 @@
             wrap.replaceWith(a);
         });
         clone.querySelectorAll(".note-link-edit-btn, button, svg").forEach(el => el.remove());
-        // Làm sạch các khối thẻ p, div bên trong ô cell td, th để tránh gãy vỡ layout table
+        // Chuẩn hóa các khối thẻ p, div bên trong ô cell td, th thành <br> để giữ đúng xuống dòng
         clone.querySelectorAll("td, th").forEach(cell => {
-            cell.querySelectorAll("p, div").forEach(block => {
-                while (block.firstChild) {
-                    cell.insertBefore(block.firstChild, block);
-                }
-                block.remove();
-            });
+            const hasBlockChildren = Array.from(cell.children).some(el => el.tagName === "P" || el.tagName === "DIV");
+            if (hasBlockChildren) {
+                const frag = document.createDocumentFragment();
+                Array.from(cell.childNodes).forEach(child => {
+                    if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === "P" || child.tagName === "DIV")) {
+                        if (frag.childNodes.length > 0 && frag.lastChild.nodeName !== "BR") {
+                            frag.appendChild(document.createElement("br"));
+                        }
+                        while (child.firstChild) {
+                            frag.appendChild(child.firstChild);
+                        }
+                    } else {
+                        frag.appendChild(child);
+                    }
+                });
+                cell.innerHTML = "";
+                cell.appendChild(frag);
+            }
         });
         // Tự động chuẩn hóa và bảo vệ cấu trúc hàng: nếu tr có phần tử con không phải td hoặc th
         clone.querySelectorAll("tr").forEach(tr => {
@@ -3912,13 +4924,15 @@
         linkInputTitle.select();
     }
 
+    let savedLinkRange = null;
+
     function closeLinkEditPopover() {
         if (linkEditPopover) linkEditPopover.classList.add("hidden");
         currentEditingCard = null;
+        savedLinkRange = null;
     }
 
     function saveCurrentLink() {
-        if (!currentEditingCard) return;
         const newTitle = linkInputTitle.value.trim();
         let newUrl = linkInputUrl.value.trim();
         if (!newUrl) {
@@ -3929,6 +4943,28 @@
             newUrl = "https://" + newUrl;
         }
         const displayTitle = newTitle || newUrl;
+
+        if (!currentEditingCard && savedLinkRange) {
+            const linkEl = createLinkElement(displayTitle, newUrl);
+            const sel = window.getSelection();
+            try {
+                savedLinkRange.deleteContents();
+                savedLinkRange.insertNode(linkEl);
+                const nr = document.createRange();
+                nr.setStartAfter(linkEl);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+            } catch (_) {
+                editor.appendChild(linkEl);
+            }
+            setupAllLinks();
+            closeLinkEditPopover();
+            triggerSave();
+            return;
+        }
+
+        if (!currentEditingCard) return;
 
         currentEditingCard.dataset.title = displayTitle;
         currentEditingCard.dataset.url = newUrl;
@@ -4057,6 +5093,12 @@
             setTimeout(updateBubblePosition, 50);
         });
 
+        editor.addEventListener("keyup", (e) => {
+            if (e.shiftKey || (e.ctrlKey && e.key.toLowerCase() === "a")) {
+                setTimeout(updateBubblePosition, 30);
+            }
+        });
+
         bubbleToolbar.addEventListener("mousedown", (e) => {
             e.preventDefault();
         });
@@ -4140,9 +5182,13 @@
             { id: "number", title: "Danh sách số", desc: "Danh sách 1, 2, 3 tăng dần", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list-ordered"><line x1="10" x2="21" y1="6" y2="6"/><line x1="10" x2="21" y1="12" y2="12"/><line x1="10" x2="21" y1="18" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>`, keywords: ["number", "ol"] },
             { id: "h1", title: "Tiêu đề lớn", desc: "Tiêu đề chính cấp 1", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-heading-1"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/></svg>`, keywords: ["h1", "heading"] },
             { id: "h2", title: "Tiêu đề vừa", desc: "Tiêu đề phân mục cấp 2", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-heading-2"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/></svg>`, keywords: ["h2", "heading"] },
+            { id: "h3", title: "Tiêu đề nhỏ", desc: "Tiêu đề phụ cấp 3 (###)", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/></svg>`, keywords: ["h3", "heading", "sub"] },
             { id: "table", title: "Bảng biểu", desc: "Chèn bảng dữ liệu", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-table"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/></svg>`, keywords: ["table", "bang", "grid"] },
+            { id: "code", title: "Khối mã (Code)", desc: "Đoạn mã nguồn có Copy nhanh", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`, keywords: ["code", "ma", "pre", "snippet", "```"] },
+            { id: "draw", title: "Bảng vẽ Vector", desc: "Vẽ sơ đồ, viết tay mượt 120Hz", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>`, keywords: ["draw", "ve", "sketch", "canvas", "ink"] },
             { id: "quote", title: "Trích dẫn", desc: "Khối trích dẫn viền đứng", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-quote"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/></svg>`, keywords: ["quote"] },
             { id: "callout", title: "Hộp nổi bật", desc: "Khối ghi chú viền màu nổi bật", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-lightbulb"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>`, keywords: ["callout", "box"] },
+            { id: "toggle", title: "Danh sách thu gọn (Toggle)", desc: "Ẩn/hiện nội dung bên trong (>> + Space)", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>`, keywords: ["toggle", "collapse", "accordion", "thu gon", ">>"] },
             { id: "divider", title: "Đường phân cách", desc: "Vạch ngang chia phần", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minus"><line x1="5" x2="19" y1="12" y2="12"/></svg>`, keywords: ["divider", "hr", "line"] },
             { id: "ai", title: "Trí tuệ nhân tạo (AI)", desc: "Nhờ AI viết tiếp, tóm tắt...", icon: `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sparkles"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>`, keywords: ["ai", "ask", "prompt"] }
         ];
@@ -4251,13 +5297,55 @@
                 document.execCommand("formatBlock", false, "h1");
             } else if (cmd === "h2") {
                 document.execCommand("formatBlock", false, "h2");
+            } else if (cmd === "h3") {
+                document.execCommand("formatBlock", false, "h3");
             } else if (cmd === "table") {
                 insertTable(3, 3);
+            } else if (cmd === "code") {
+                const cb = createCodeBlockElement("text", "");
+                const s = window.getSelection();
+                const anchorEl = s && s.rangeCount > 0
+                    ? (s.anchorNode.nodeType === Node.TEXT_NODE ? s.anchorNode.parentElement : s.anchorNode)
+                    : null;
+                const hostBlock = anchorEl?.closest?.("#editor > p, #editor > div:not(.block-code):not(.block-drawing)");
+                if (hostBlock && hostBlock.parentNode === editor) {
+                    hostBlock.replaceWith(cb);
+                } else {
+                    editor.appendChild(cb);
+                }
+                if (!cb.nextElementSibling) {
+                    const afterP = document.createElement("p");
+                    afterP.innerHTML = "<br>";
+                    cb.after(afterP);
+                }
+                collapseCaret(cb.querySelector("code"));
+            } else if (cmd === "draw") {
+                if (window.__NoteLocalDraw && typeof window.__NoteLocalDraw.openModal === "function") {
+                    window.__NoteLocalDraw.openModal(null);
+                }
             } else if (cmd === "quote") {
                 document.execCommand("formatBlock", false, "blockquote");
             } else if (cmd === "callout") {
                 const calloutHtml = `<blockquote style="border-left: 3px solid #f59e0b; background: rgba(245, 158, 11, 0.08); padding: 6px 12px; border-radius: 4px; font-style: normal; margin: 6px 0;">Ghi chú nổi bật...</blockquote><p><br></p>`;
                 document.execCommand("insertHTML", false, calloutHtml);
+            } else if (cmd === "toggle") {
+                const tb = createToggleBlockElement("", "<p><br></p>", true);
+                const s = window.getSelection();
+                const anchorEl = s && s.rangeCount > 0
+                    ? (s.anchorNode.nodeType === Node.TEXT_NODE ? s.anchorNode.parentElement : s.anchorNode)
+                    : null;
+                const hostBlock = anchorEl?.closest?.("#editor > p, #editor > div:not(.block-code):not(.block-drawing):not(.block-toggle)");
+                if (hostBlock && hostBlock.parentNode === editor) {
+                    hostBlock.replaceWith(tb);
+                } else {
+                    editor.appendChild(tb);
+                }
+                if (!tb.nextElementSibling && tb.parentNode === editor) {
+                    const afterP = document.createElement("p");
+                    afterP.innerHTML = "<br>";
+                    tb.after(afterP);
+                }
+                collapseCaret(tb.querySelector(".toggle-summary"));
             } else if (cmd === "divider") {
                 document.execCommand("insertHorizontalRule");
                 document.execCommand("insertHTML", false, "<p><br></p>");
@@ -4391,10 +5479,46 @@
             dropLineV.classList.add("hidden");
         }
 
-        // Helper: get top block element
+        // Helper: get top block element (including individual <li> lines and .toggle-body lines)
         function getTopBlock(el) {
             if (!el || el === editor) return null;
+            const li = el.closest("#editor li, .block-column li, .toggle-body li");
+            if (li) return li;
+            const innerToggle = el.closest(".toggle-body > *");
+            if (innerToggle) return innerToggle;
             return el.closest("#editor > *, .block-column > *");
+        }
+
+        function cleanupEmptyLists() {
+            editor.querySelectorAll("ul, ol").forEach(list => {
+                if (list.children.length === 0) list.remove();
+            });
+        }
+
+        function replaceListItemWithBlock(li, newBlock) {
+            const parentList = li.closest("ul, ol");
+            if (!parentList || !parentList.parentNode) {
+                li.replaceWith(newBlock);
+                return;
+            }
+            const listTag = parentList.tagName.toLowerCase();
+            if (!li.previousElementSibling && !li.nextElementSibling) {
+                parentList.replaceWith(newBlock);
+            } else if (!li.previousElementSibling) {
+                li.remove();
+                parentList.parentNode.insertBefore(newBlock, parentList);
+            } else if (!li.nextElementSibling) {
+                li.remove();
+                parentList.parentNode.insertBefore(newBlock, parentList.nextSibling);
+            } else {
+                const afterList = document.createElement(listTag);
+                while (li.nextSibling) {
+                    afterList.appendChild(li.nextSibling);
+                }
+                li.remove();
+                parentList.parentNode.insertBefore(newBlock, parentList.nextSibling);
+                parentList.parentNode.insertBefore(afterList, newBlock.nextSibling);
+            }
         }
 
         // Quick Add Button [+]
@@ -4402,14 +5526,16 @@
             addBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
                 if (!currentHoverBlock) return;
-                const newP = document.createElement("p");
-                newP.innerHTML = "<br>";
-                currentHoverBlock.after(newP);
+                recordBlockUndoSnapshot();
+                const isLi = currentHoverBlock.tagName === "LI";
+                const newEl = document.createElement(isLi ? "li" : "p");
+                newEl.innerHTML = "<br>";
+                currentHoverBlock.after(newEl);
 
                 // Focus caret into new block
                 const range = document.createRange();
                 const sel = window.getSelection();
-                range.setStart(newP, 0);
+                range.setStart(newEl, 0);
                 range.collapse(true);
                 sel.removeAllRanges();
                 sel.addRange(range);
@@ -4454,12 +5580,22 @@
                 if (isDragging && ghostEl) {
                     ghostEl.style.transform = `translate(${e.clientX + 14}px, ${e.clientY + 14}px)`;
 
-                    // Probe drop target beneath ghost
+                    // Probe drop target beneath ghost (fallback into editor body X when pointer is over left gutter)
                     ghostEl.style.display = "none";
-                    const probed = document.elementFromPoint(e.clientX, e.clientY);
+                    const containerRect = editorContainer.getBoundingClientRect();
+                    const probeX = Math.max(e.clientX, containerRect.left + 68);
+                    const probed = document.elementFromPoint(probeX, e.clientY);
                     ghostEl.style.display = "";
 
-                    const target = getTopBlock(probed);
+                    let target = getTopBlock(probed);
+                    let forceTopEdge = false;
+                    if (!target && editor.firstElementChild) {
+                        const firstRect = editor.firstElementChild.getBoundingClientRect();
+                        if (e.clientY <= firstRect.top + 8) {
+                            target = editor.firstElementChild;
+                            forceTopEdge = true;
+                        }
+                    }
                     if (!target || target === draggedBlock || target.contains(draggedBlock)) {
                         dropTarget = null;
                         dropLine.classList.add("hidden");
@@ -4469,15 +5605,19 @@
 
                     dropTarget = target;
                     const rect = target.getBoundingClientRect();
-                    const containerRect = editorContainer.getBoundingClientRect();
 
-                    // Edge detection: 22% lateral threshold for creating columns
-                    const lateralWidth = Math.min(65, rect.width * 0.22);
-                    if (e.clientX < rect.left + lateralWidth) {
-                        dropEdge = "left";
-                    } else if (e.clientX > rect.right - lateralWidth) {
+                    // Chỉ chia cột ngang khi kéo hẳn sang mép PHẢI (hoặc giữ Alt ở mép trái) và không nằm trong toggle/list.
+                    // Kéo dọc thông thường ở phía lề trái [⋮⋮] luôn sắp xếp trên/dưới (top/bottom), không bao giờ tự chia đôi dòng.
+                    const allowColumns = !forceTopEdge &&
+                        !target.closest(".toggle-body") &&
+                        target.tagName !== "LI" &&
+                        draggedBlock.tagName !== "LI";
+                    const rightZone = Math.min(48, rect.width * 0.16);
+                    if (allowColumns && e.clientX > rect.right - rightZone) {
                         dropEdge = "right";
-                    } else if (e.clientY < rect.top + rect.height / 2) {
+                    } else if (allowColumns && e.altKey && e.clientX < rect.left + 32) {
+                        dropEdge = "left";
+                    } else if (forceTopEdge || e.clientY < rect.top + rect.height / 2) {
                         dropEdge = "top";
                     } else {
                         dropEdge = "bottom";
@@ -4508,17 +5648,55 @@
 
                 if (isDragging) {
                     if (dropTarget && draggedBlock && dropTarget !== draggedBlock) {
-                        if (dropEdge === "top") {
-                            dropTarget.parentNode.insertBefore(draggedBlock, dropTarget);
-                        } else if (dropEdge === "bottom") {
-                            dropTarget.parentNode.insertBefore(draggedBlock, dropTarget.nextSibling);
+                        recordBlockUndoSnapshot();
+                        const srcList = draggedBlock.tagName === "LI" ? draggedBlock.closest("ul, ol") : null;
+                        let nodeToInsert = draggedBlock;
+
+                        if (dropEdge === "top" || dropEdge === "bottom") {
+                            if (draggedBlock.tagName === "LI" && dropTarget.tagName !== "LI") {
+                                const wrap = document.createElement(srcList ? srcList.tagName.toLowerCase() : "ul");
+                                wrap.appendChild(draggedBlock);
+                                nodeToInsert = wrap;
+                            }
+                            if (draggedBlock.tagName !== "LI" && dropTarget.tagName === "LI") {
+                                const targetList = dropTarget.closest("ul, ol");
+                                if (targetList && targetList.parentNode) {
+                                    if (dropEdge === "top" && !dropTarget.previousElementSibling) {
+                                        targetList.parentNode.insertBefore(nodeToInsert, targetList);
+                                    } else if (dropEdge === "bottom" && !dropTarget.nextElementSibling) {
+                                        targetList.parentNode.insertBefore(nodeToInsert, targetList.nextSibling);
+                                    } else {
+                                        const afterList = document.createElement(targetList.tagName.toLowerCase());
+                                        let cur = dropEdge === "top" ? dropTarget : dropTarget.nextElementSibling;
+                                        while (cur) {
+                                            const nxt = cur.nextElementSibling;
+                                            afterList.appendChild(cur);
+                                            cur = nxt;
+                                        }
+                                        targetList.parentNode.insertBefore(nodeToInsert, targetList.nextSibling);
+                                        if (afterList.children.length > 0) {
+                                            targetList.parentNode.insertBefore(afterList, nodeToInsert.nextSibling);
+                                        }
+                                    }
+                                }
+                            } else if (dropEdge === "top") {
+                                dropTarget.parentNode.insertBefore(nodeToInsert, dropTarget);
+                            } else {
+                                dropTarget.parentNode.insertBefore(nodeToInsert, dropTarget.nextSibling);
+                            }
                         } else if (dropEdge === "left" || dropEdge === "right") {
+                            if (draggedBlock.tagName === "LI") {
+                                const wrap = document.createElement(srcList ? srcList.tagName.toLowerCase() : "ul");
+                                wrap.appendChild(draggedBlock);
+                                nodeToInsert = wrap;
+                            }
+                            const actualDropTarget = dropTarget.tagName === "LI" ? (dropTarget.closest("ul, ol") || dropTarget) : dropTarget;
                             // Multi-column grouping
-                            const inCol = dropTarget.closest(".block-column");
+                            const inCol = actualDropTarget.closest(".block-column");
                             if (inCol && inCol.parentElement?.classList.contains("block-columns")) {
                                 const newCol = document.createElement("div");
                                 newCol.className = "block-column";
-                                newCol.appendChild(draggedBlock);
+                                newCol.appendChild(nodeToInsert);
                                 if (dropEdge === "left") {
                                     inCol.parentElement.insertBefore(newCol, inCol);
                                 } else {
@@ -4531,23 +5709,34 @@
                                 col1.className = "block-column";
                                 const col2 = document.createElement("div");
                                 col2.className = "block-column";
-                                dropTarget.replaceWith(cols);
+                                actualDropTarget.replaceWith(cols);
                                 if (dropEdge === "left") {
-                                    col1.appendChild(draggedBlock);
-                                    col2.appendChild(dropTarget);
+                                    col1.appendChild(nodeToInsert);
+                                    col2.appendChild(actualDropTarget);
                                 } else {
-                                    col1.appendChild(dropTarget);
-                                    col2.appendChild(draggedBlock);
+                                    col1.appendChild(actualDropTarget);
+                                    col2.appendChild(nodeToInsert);
                                 }
                                 cols.appendChild(col1);
                                 cols.appendChild(col2);
                             }
                         }
 
-                        // Clean up any empty columns/containers
+                        cleanupEmptyLists();
+
+                        // Clean up any empty columns and unwrap 1-column containers (Notion behavior)
                         document.querySelectorAll(".block-columns").forEach(c => {
+                            c.querySelectorAll(".block-column").forEach(col => {
+                                if (col.children.length === 0) col.remove();
+                            });
                             const cols = c.querySelectorAll(".block-column");
-                            if (cols.length === 0) c.remove();
+                            if (cols.length === 0) {
+                                c.remove();
+                            } else if (cols.length === 1) {
+                                const remaining = Array.from(cols[0].childNodes);
+                                remaining.forEach(node => c.parentNode.insertBefore(node, c));
+                                c.remove();
+                            }
                         });
 
                         setupCheckboxListeners();
@@ -4575,10 +5764,11 @@
             if (popover && !popover.classList.contains("hidden")) return;
             if (gutter && (e.target === gutter || gutter.contains(e.target))) return;
 
+            const containerRect = editorContainer.getBoundingClientRect();
             let target = getTopBlock(e.target);
-            // Left gutter proximity (< 55px)
-            if (!target && e.clientX < 55) {
-                const probed = document.elementFromPoint(75, e.clientY);
+            // Left gutter proximity (inside 54px left margin of #editor-container)
+            if (!target && e.clientX - containerRect.left < 56) {
+                const probed = document.elementFromPoint(containerRect.left + 64, e.clientY);
                 target = getTopBlock(probed);
             }
 
@@ -4586,13 +5776,52 @@
                 currentHoverBlock = target;
                 if (popover) popover.__targetBlock = target;
                 const rect = target.getBoundingClientRect();
-                const containerRect = editorContainer.getBoundingClientRect();
                 if (gutter) {
-                    const topPos = rect.top - containerRect.top + editorContainer.scrollTop + 2;
-                    const leftPos = Math.max(2, rect.left - containerRect.left + editorContainer.scrollLeft - 44);
+                    const tag = target.tagName ? target.tagName.toUpperCase() : "";
+                    let yOffset = 3;
+                    if (tag === "H1") yOffset = 6;
+                    else if (tag === "H2") yOffset = 4;
+                    else if (target.classList && (target.classList.contains("block-callout") || target.classList.contains("block-toggle"))) yOffset = 10;
+
+                    const anchorEl = (tag === "LI" && target.closest("ul, ol")) ? target.closest("ul, ol") : target;
+                    const anchorRect = anchorEl.getBoundingClientRect();
+                    const topPos = rect.top - containerRect.top + editorContainer.scrollTop + yOffset;
+                    const leftPos = Math.max(8, anchorRect.left - containerRect.left + editorContainer.scrollLeft - 44);
                     gutter.style.top = `${topPos}px`;
                     gutter.style.left = `${leftPos}px`;
                     gutter.classList.remove("hidden");
+                }
+            } else {
+                if (gutter) gutter.classList.add("hidden");
+            }
+        });
+
+        // Click vào vùng trống bên dưới khối cuối cùng để gõ tiếp mượt mà (Notion UX)
+        editorContainer.addEventListener("mousedown", (e) => {
+            if (e.button !== 0) return;
+            if (e.target !== editorContainer && e.target !== editor) return;
+            const last = editor.lastElementChild;
+            if (!last) return;
+            const lastRect = last.getBoundingClientRect();
+            if (e.clientY > lastRect.bottom + 4) {
+                const tag = last.tagName ? last.tagName.toUpperCase() : "";
+                const needsNewPara = tag === "TABLE" || tag === "HR" ||
+                    last.classList.contains("table-wrapper") ||
+                    last.classList.contains("block-columns") ||
+                    last.classList.contains("block-code") ||
+                    last.classList.contains("block-drawing") ||
+                    last.classList.contains("block-toggle") ||
+                    last.classList.contains("block-callout") ||
+                    last.classList.contains("block-todo") ||
+                    last.textContent.trim() !== "";
+                if (needsNewPara) {
+                    const p = document.createElement("p");
+                    p.innerHTML = "<br>";
+                    editor.appendChild(p);
+                    collapseCaret(p);
+                    triggerSave();
+                } else {
+                    collapseCaret(last);
                 }
             }
         });
@@ -4610,11 +5839,21 @@
                     e.stopPropagation();
                     const targetBlock = popover.__targetBlock || currentHoverBlock;
                     if (!targetBlock) return;
+                    recordBlockUndoSnapshot();
                     const action = item.dataset.action;
                     const text = targetBlock.innerText || "";
 
+                    const replaceTarget = (newEl) => {
+                        if (targetBlock.tagName === "LI") {
+                            replaceListItemWithBlock(targetBlock, newEl);
+                        } else {
+                            targetBlock.replaceWith(newEl);
+                        }
+                    };
+
                     if (action === "delete") {
                         targetBlock.remove();
+                        cleanupEmptyLists();
                         triggerSave();
                     } else if (action === "duplicate") {
                         const clone = targetBlock.cloneNode(true);
@@ -4623,36 +5862,76 @@
                         triggerSave();
                     } else if (action === "turn-todo") {
                         const { div: newEl } = createTodoElement(text);
-                        targetBlock.replaceWith(newEl);
+                        replaceTarget(newEl);
                         setupCheckboxListeners();
                         triggerSave();
                     } else if (action === "turn-bullet") {
-                        const ul = document.createElement("ul");
-                        ul.innerHTML = `<li>${escapeHtml(text) || "<br>"}</li>`;
-                        targetBlock.replaceWith(ul);
-                        triggerSave();
+                        if (targetBlock.tagName !== "LI") {
+                            const ul = document.createElement("ul");
+                            ul.innerHTML = `<li>${escapeHtml(text) || "<br>"}</li>`;
+                            targetBlock.replaceWith(ul);
+                            triggerSave();
+                        }
                     } else if (action === "turn-h1") {
                         const h1 = document.createElement("h1");
                         h1.innerHTML = escapeHtml(text) || "<br>";
-                        targetBlock.replaceWith(h1);
+                        replaceTarget(h1);
+                        triggerSave();
+                    } else if (action === "turn-h3") {
+                        const h3 = document.createElement("h3");
+                        h3.innerHTML = escapeHtml(text) || "<br>";
+                        replaceTarget(h3);
                         triggerSave();
                     } else if (action === "turn-callout") {
                         const callout = document.createElement("div");
                         callout.className = "block-callout";
                         callout.style.cssText = "background:rgba(56,189,248,0.08); border-left:3px solid #38bdf8; border-radius:6px; padding:10px 14px; margin:8px 0; font-size:14px; color:#e2e8f0; display:flex; align-items:center; gap:8px;";
                         callout.innerHTML = `<span>💡</span><span class="callout-text">${escapeHtml(text) || "Ghi chú lưu ý..."}</span>`;
-                        targetBlock.replaceWith(callout);
+                        replaceTarget(callout);
+                        triggerSave();
+                    } else if (action === "turn-toggle") {
+                        const tb = createToggleBlockElement(text.trim(), "<p><br></p>", true);
+                        replaceTarget(tb);
+                        collapseCaret(tb.querySelector(".toggle-body p, .toggle-body"));
+                        triggerSave();
+                    } else if (action === "turn-code") {
+                        const cb = createCodeBlockElement("text", text);
+                        replaceTarget(cb);
+                        collapseCaret(cb.querySelector("code"));
                         triggerSave();
                     } else if (action === "turn-quote") {
                         const bq = document.createElement("blockquote");
                         bq.innerHTML = escapeHtml(text) || "<br>";
-                        targetBlock.replaceWith(bq);
+                        replaceTarget(bq);
                         triggerSave();
                     } else if (action === "turn-text") {
-                        const p = document.createElement("p");
-                        p.innerHTML = escapeHtml(text) || "<br>";
-                        targetBlock.replaceWith(p);
-                        triggerSave();
+                        if (targetBlock.classList && targetBlock.classList.contains("block-toggle")) {
+                            const sum = targetBlock.querySelector(":scope > .toggle-header > .toggle-summary");
+                            const body = targetBlock.querySelector(":scope > .toggle-body");
+                            const frag = document.createDocumentFragment();
+                            const headP = document.createElement("p");
+                            headP.innerHTML = sum ? sum.innerHTML : "<br>";
+                            frag.appendChild(headP);
+                            if (body) {
+                                Array.from(body.childNodes).forEach(ch => {
+                                    if (ch.nodeType === Node.ELEMENT_NODE) {
+                                        frag.appendChild(ch);
+                                    } else if (ch.nodeType === Node.TEXT_NODE && ch.textContent.trim()) {
+                                        const lp = document.createElement("p");
+                                        lp.textContent = ch.textContent.trim();
+                                        frag.appendChild(lp);
+                                    }
+                                });
+                            }
+                            targetBlock.replaceWith(frag);
+                            collapseCaret(headP);
+                            triggerSave();
+                        } else {
+                            const p = document.createElement("p");
+                            p.innerHTML = escapeHtml(text) || "<br>";
+                            replaceTarget(p);
+                            triggerSave();
+                        }
                     }
                     popover.classList.add("hidden");
                     popover.__targetBlock = null;
@@ -4862,8 +6141,659 @@
         }
     }
 
+    // ==========================================
+    // EDITOR CONTEXT MENU (Chuột phải sau Ctrl+A / bôi đen / input)
+    // ==========================================
+    function initEditorContextMenu() {
+        const ctxMenu = document.getElementById("editor-context-menu");
+        if (!ctxMenu) return;
+
+        let savedRange = null;
+        let targetInput = null;
+        let inputSelStart = 0;
+        let inputSelEnd = 0;
+
+        function hideCtxMenu() {
+            ctxMenu.classList.add("hidden");
+        }
+
+        function setItemDisabled(action, disabled) {
+            const el = ctxMenu.querySelector(`[data-action="${action}"]`);
+            if (el) el.classList.toggle("disabled", !!disabled);
+        }
+
+        document.addEventListener("contextmenu", (e) => {
+            if (e.target.closest("table, #table-context-menu")) return;
+            const inInput = e.target.closest("input, textarea");
+            const inEditor = e.target.closest("#editor, #editor-container");
+            if (!inInput && !inEditor) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            // Đóng các menu khác nếu đang mở
+            if (tableContextMenu) tableContextMenu.classList.add("hidden");
+            const blockPopover = document.getElementById("block-menu-popover");
+            if (blockPopover) blockPopover.classList.add("hidden");
+
+            let hasSelection = false;
+
+            if (inInput) {
+                targetInput = inInput;
+                savedRange = null;
+                inputSelStart = inInput.selectionStart || 0;
+                inputSelEnd = inInput.selectionEnd || 0;
+                hasSelection = inputSelEnd > inputSelStart;
+                ctxMenu.querySelectorAll('[data-editor-only="true"]').forEach(el => {
+                    el.style.display = "none";
+                });
+            } else {
+                targetInput = null;
+                const sel = window.getSelection();
+                if (sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+                    savedRange = sel.getRangeAt(0).cloneRange();
+                    hasSelection = !sel.isCollapsed && sel.toString().length > 0;
+                } else {
+                    savedRange = null;
+                    hasSelection = false;
+                }
+                ctxMenu.querySelectorAll('[data-editor-only="true"]').forEach(el => {
+                    el.style.display = "";
+                });
+            }
+
+            setItemDisabled("copy", !hasSelection);
+            setItemDisabled("cut", !hasSelection || (targetInput && targetInput.readOnly));
+            setItemDisabled("paste", !!(targetInput && targetInput.readOnly));
+            setItemDisabled("bold", !hasSelection);
+            setItemDisabled("italic", !hasSelection);
+            setItemDisabled("ask-ai", !hasSelection);
+            setItemDisabled("delete", !hasSelection || (targetInput && targetInput.readOnly));
+
+            ctxMenu.classList.remove("hidden");
+            const menuW = ctxMenu.offsetWidth || 215;
+            const menuH = ctxMenu.offsetHeight || 260;
+            const x = Math.min(window.innerWidth - menuW - 8, Math.max(8, e.clientX));
+            const y = Math.min(window.innerHeight - menuH - 8, Math.max(8, e.clientY));
+            ctxMenu.style.left = `${x}px`;
+            ctxMenu.style.top = `${y}px`;
+        });
+
+        // Giữ nguyên vùng chọn (Ctrl+A / bôi đen) khi nhấn chuột vào menu
+        ctxMenu.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+        });
+
+        ctxMenu.addEventListener("click", async (e) => {
+            const item = e.target.closest(".table-menu-item");
+            if (!item || item.classList.contains("disabled")) return;
+            e.stopPropagation();
+
+            const action = item.dataset.action;
+            hideCtxMenu();
+
+            if (targetInput) {
+                targetInput.focus();
+                targetInput.setSelectionRange(inputSelStart, inputSelEnd);
+                const selectedText = targetInput.value.slice(inputSelStart, inputSelEnd);
+
+                if (action === "copy") {
+                    if (selectedText) {
+                        try { await navigator.clipboard.writeText(selectedText); } catch (_) {}
+                        sendIPC("copy_to_clipboard", { text: selectedText });
+                        showToast("Đã sao chép");
+                    }
+                } else if (action === "cut") {
+                    if (selectedText && !targetInput.readOnly) {
+                        try { await navigator.clipboard.writeText(selectedText); } catch (_) {}
+                        sendIPC("copy_to_clipboard", { text: selectedText });
+                        targetInput.setRangeText("", inputSelStart, inputSelEnd, "start");
+                        targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    }
+                } else if (action === "paste") {
+                    if (!targetInput.readOnly) {
+                        try {
+                            const clip = await navigator.clipboard.readText();
+                            if (clip) {
+                                targetInput.setRangeText(clip, inputSelStart, inputSelEnd, "end");
+                                targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+                            }
+                        } catch (_) {
+                            document.execCommand("paste");
+                        }
+                    }
+                } else if (action === "select-all") {
+                    targetInput.select();
+                } else if (action === "delete") {
+                    if (!targetInput.readOnly) {
+                        targetInput.setRangeText("", inputSelStart, inputSelEnd, "start");
+                        targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    }
+                }
+                return;
+            }
+
+            // Vùng soạn thảo #editor
+            editor.focus();
+            const sel = window.getSelection();
+            if (savedRange) {
+                sel.removeAllRanges();
+                sel.addRange(savedRange);
+            }
+            const selectedText = sel ? sel.toString() : "";
+
+            if (action === "copy") {
+                if (selectedText) {
+                    try { await navigator.clipboard.writeText(selectedText); } catch (_) {}
+                    document.execCommand("copy");
+                    sendIPC("copy_to_clipboard", { text: selectedText });
+                    showToast("Đã sao chép");
+                }
+            } else if (action === "cut") {
+                if (selectedText) {
+                    try { await navigator.clipboard.writeText(selectedText); } catch (_) {}
+                    document.execCommand("cut");
+                    sendIPC("copy_to_clipboard", { text: selectedText });
+                    triggerSave();
+                }
+            } else if (action === "paste") {
+                try {
+                    const clip = await navigator.clipboard.readText();
+                    if (clip) {
+                        document.execCommand("insertText", false, clip);
+                        triggerSave();
+                    }
+                } catch (_) {
+                    document.execCommand("paste");
+                    triggerSave();
+                }
+            } else if (action === "select-all") {
+                document.execCommand("selectAll");
+            } else if (action === "bold") {
+                document.execCommand("bold");
+                triggerSave();
+            } else if (action === "italic") {
+                document.execCommand("italic");
+                triggerSave();
+            } else if (action === "ask-ai") {
+                const aiBtn = document.querySelector('#bubble-toolbar [data-command="ai"]');
+                if (aiBtn) aiBtn.click();
+            } else if (action === "delete") {
+                document.execCommand("delete");
+                triggerSave();
+            }
+        });
+
+        document.addEventListener("click", (e) => {
+            if (!ctxMenu.contains(e.target)) hideCtxMenu();
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") hideCtxMenu();
+        });
+        if (editorContainer) {
+            editorContainer.addEventListener("scroll", hideCtxMenu);
+        }
+    }
+
+    // ==========================================
+    // BLOCK-LEVEL UNDO / REDO STACK (Kéo thả, /turn, Bảng)
+    // ==========================================
+    const blockUndoStack = [];
+    const blockRedoStack = [];
+    const MAX_BLOCK_UNDO = 40;
+
+    function recordBlockUndoSnapshot() {
+        if (!editor) return;
+        const html = editor.innerHTML;
+        if (blockUndoStack.length > 0 && blockUndoStack[blockUndoStack.length - 1] === html) return;
+        blockUndoStack.push(html);
+        if (blockUndoStack.length > MAX_BLOCK_UNDO) blockUndoStack.shift();
+        blockRedoStack.length = 0;
+    }
+
+    function applyBlockSnapshot(html) {
+        editor.innerHTML = html;
+        setupCheckboxListeners();
+        setupAllTables();
+        setupAllLinks();
+        triggerSave();
+    }
+
+    function performBlockUndo() {
+        if (blockUndoStack.length === 0) return false;
+        blockRedoStack.push(editor.innerHTML);
+        const prevHtml = blockUndoStack.pop();
+        applyBlockSnapshot(prevHtml);
+        showToast("Đã hoàn tác thao tác khối", 1000);
+        return true;
+    }
+
+    function performBlockRedo() {
+        if (blockRedoStack.length === 0) return false;
+        blockUndoStack.push(editor.innerHTML);
+        const nextHtml = blockRedoStack.pop();
+        applyBlockSnapshot(nextHtml);
+        showToast("Đã làm lại thao tác khối", 1000);
+        return true;
+    }
+
+    // Khởi tạo mở file View-Only (Nút mở file, Lưu thành ghi chú mới & Kéo thả file)
+    if (btnOpenFile) {
+        btnOpenFile.addEventListener("click", () => {
+            sendIPC("open_external_file", {});
+        });
+    }
+    if (btnCopyReadOnlyToNote) {
+        btnCopyReadOnlyToNote.addEventListener("click", () => {
+            const ro = readonlyTabs.get(currentTabId);
+            if (!ro) return;
+            const newId = "tab_" + Date.now();
+            const cleanTitle = ro.fileTitle.replace(/\.[^.]+$/, "") || "Ghi chú mới";
+            tabs.push({ id: newId, title: cleanTitle });
+            sendIPC("create_tab", { id: newId, title: cleanTitle });
+            sendIPC("save_note", {
+                tab_id: newId,
+                html: ro.content_html,
+                markdown: ro.markdown
+            });
+            switchTab(newId);
+            showToast(`Đã sao chép "${cleanTitle}" thành ghi chú mới!`, 2500);
+        });
+    }
+    if (editorContainer) {
+        editorContainer.addEventListener("dragover", (e) => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+                e.preventDefault();
+            }
+        });
+        editorContainer.addEventListener("drop", (e) => {
+            const files = e.dataTransfer ? Array.from(e.dataTransfer.files || []) : [];
+            const file = files.find(f => /\.(md|markdown|txt|log|json|csv|ini|xml|yml|yaml)$/i.test(f.name));
+            if (!file) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (file.size > 5 * 1024 * 1024) {
+                showToast("Tệp tin quá lớn (> 5MB).", 3000);
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => {
+                const text = String(reader.result || "");
+                const ext = (file.name.split(".").pop() || "").toLowerCase();
+                let html = "";
+                if (ext === "md" || ext === "markdown") {
+                    html = text.split(/\r?\n/).map(line => `<p>${escapeHtml(line) || "<br>"}</p>`).join("");
+                } else {
+                    html = `<pre class="readonly-pre">${escapeHtml(text)}</pre>`;
+                }
+                openReadOnlyFileTab({
+                    title: file.name,
+                    path: file.name,
+                    markdown: text,
+                    content_html: html
+                });
+            };
+            reader.readAsText(file);
+        });
+    }
+
+    function initCodeBlockControls() {
+        const LANGS = ["text", "javascript", "typescript", "python", "cpp", "html", "css", "json", "bash", "sql", "markdown"];
+        editor.addEventListener("click", (e) => {
+            const copyBtn = e.target.closest(".code-copy-btn");
+            if (copyBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const block = copyBtn.closest(".block-code");
+                const codeEl = block?.querySelector("code") || block?.querySelector("pre");
+                const txt = extractCodeBlockText(codeEl);
+                if (navigator.clipboard) {
+                    try { navigator.clipboard.writeText(txt); } catch (_) {}
+                }
+                sendIPC("copy_to_clipboard", { text: txt });
+                copyBtn.textContent = "Đã chép ✓";
+                copyBtn.classList.add("copied");
+                showToast("Đã sao chép đoạn mã!", 2000);
+                setTimeout(() => {
+                    copyBtn.textContent = "Copy";
+                    copyBtn.classList.remove("copied");
+                }, 1500);
+                return;
+            }
+
+            const badge = e.target.closest(".code-lang-badge");
+            if (badge) {
+                e.preventDefault();
+                e.stopPropagation();
+                const header = badge.closest(".code-header");
+                const block = badge.closest(".block-code");
+                if (!header || !block || header.querySelector(".code-lang-select")) return;
+                const cur = (block.dataset.lang || badge.textContent || "text").trim().toLowerCase();
+                const sel = document.createElement("select");
+                sel.className = "code-lang-select";
+                const opts = LANGS.includes(cur) ? LANGS : [cur, ...LANGS];
+                opts.forEach(lang => {
+                    const opt = document.createElement("option");
+                    opt.value = lang;
+                    opt.textContent = lang;
+                    if (lang === cur) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+                badge.style.display = "none";
+                header.insertBefore(sel, badge.nextSibling);
+                sel.focus();
+                const commit = () => {
+                    const nextLang = sel.value || "text";
+                    block.dataset.lang = nextLang;
+                    const pre = block.querySelector("pre");
+                    if (pre) pre.dataset.lang = nextLang;
+                    badge.textContent = nextLang;
+                    badge.style.display = "";
+                    sel.remove();
+                    triggerSave();
+                };
+                sel.addEventListener("change", commit);
+                sel.addEventListener("blur", commit);
+            }
+        });
+    }
+
     // Khởi tạo các bộ điều khiển
+    if (typeof window.initNoteLocalZoom === "function") {
+        window.initNoteLocalZoom(showToast);
+    }
+    if (typeof window.initNoteLocalDraw === "function") {
+        window.initNoteLocalDraw({
+            editor: editor,
+            sendIPC: sendIPC,
+            triggerSave: triggerSave,
+            showToast: showToast,
+            getAIConfig: getAIConfig,
+            getCurrentTabId: () => currentTabId,
+            isReadOnly: () => isReadOnlyTab(currentTabId)
+        });
+    }
+    function initToggleBlockControls() {
+        const CALLOUT_ICONS = ["💡", "📌", "✨", "⚠️", "🔥"];
+        editor.addEventListener("click", (e) => {
+            const calloutBtn = e.target.closest(".callout-icon-btn");
+            if (calloutBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (isReadOnlyTab(currentTabId)) return;
+                const cur = calloutBtn.textContent.trim();
+                const idx = CALLOUT_ICONS.indexOf(cur);
+                calloutBtn.textContent = CALLOUT_ICONS[(idx + 1) % CALLOUT_ICONS.length];
+                triggerSave();
+                return;
+            }
+            const arrowBtn = e.target.closest(".toggle-arrow-btn");
+            if (arrowBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const block = arrowBtn.closest(".block-toggle");
+                if (!block) return;
+                const willOpen = !block.classList.contains("open");
+                block.classList.toggle("open", willOpen);
+                block.dataset.open = willOpen ? "true" : "false";
+                arrowBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+                if (!isReadOnlyTab(currentTabId)) {
+                    triggerSave();
+                }
+                return;
+            }
+            const blockToggle = e.target.closest(".block-toggle");
+            if (blockToggle && !e.target.closest(".toggle-summary, .toggle-body") && !isReadOnlyTab(currentTabId)) {
+                const target = e.target.closest(".toggle-header")
+                    ? blockToggle.querySelector(":scope > .toggle-header > .toggle-summary")
+                    : (blockToggle.classList.contains("open")
+                        ? (blockToggle.querySelector(":scope > .toggle-body > :last-child") || blockToggle.querySelector(":scope > .toggle-body"))
+                        : blockToggle.querySelector(":scope > .toggle-header > .toggle-summary"));
+                if (target) collapseCaret(target);
+            }
+        });
+    }
+
+    // ==========================================
+    // NOTION PLAIN-TEXT & EDITOR UTILITIES (Ctrl+Shift+↑/↓, Ctrl+E, Ctrl+K, Ctrl+F/H, Stats)
+    // ==========================================
+    let statsTimer = null;
+    function updateEditorStats() {
+        const statsEl = document.getElementById("editor-stats-bar");
+        if (!statsEl) return;
+        const raw = (editor.innerText || "").replace(/\u00a0/g, " ");
+        const trimmed = raw.trim();
+        const words = trimmed ? trimmed.split(/\s+/).length : 0;
+        const chars = raw.replace(/\r?\n/g, "").length;
+        statsEl.textContent = `${words} từ • ${chars} ký tự`;
+    }
+    editor.addEventListener("input", () => {
+        clearTimeout(statsTimer);
+        statsTimer = setTimeout(updateEditorStats, 120);
+    });
+
+    function moveCurrentBlock(direction) {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return false;
+        const anchor = sel.anchorNode.nodeType === Node.TEXT_NODE ? sel.anchorNode.parentElement : sel.anchorNode;
+        const blk = anchor?.closest?.("#editor li, .toggle-body > *, #editor > *, .block-column > *");
+        if (!blk || blk === editor) return false;
+        const sibling = direction < 0 ? blk.previousElementSibling : blk.nextElementSibling;
+        if (!sibling) return false;
+
+        recordBlockUndoSnapshot();
+        if (direction < 0) sibling.before(blk);
+        else sibling.after(blk);
+
+        const targetFocus = blk.querySelector?.(".toggle-summary, code, .todo-text, .callout-text") || blk;
+        collapseCaret(targetFocus);
+        triggerSave();
+        return true;
+    }
+
+    function toggleInlineCodeSelection() {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return false;
+        const range = sel.getRangeAt(0);
+        const startEl = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer;
+        if (!startEl || startEl.closest(".block-code, pre")) return false;
+
+        const existingCode = startEl.closest("code.inline-code");
+        if (existingCode && editor.contains(existingCode)) {
+            const textNode = document.createTextNode(existingCode.textContent || "");
+            existingCode.replaceWith(textNode);
+            const nr = document.createRange();
+            nr.selectNodeContents(textNode);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+            triggerSave();
+            return true;
+        }
+        if (range.collapsed) return false;
+        const selectedText = range.toString();
+        if (!selectedText) return false;
+        const codeEl = document.createElement("code");
+        codeEl.className = "inline-code";
+        codeEl.textContent = selectedText;
+        range.deleteContents();
+        range.insertNode(codeEl);
+        const nr = document.createRange();
+        nr.setStartAfter(codeEl);
+        nr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+        triggerSave();
+        return true;
+    }
+
+    function openQuickLinkAtSelection() {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return;
+        const range = sel.getRangeAt(0);
+        const startEl = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer;
+        const wrap = startEl?.closest?.(".note-link-wrap");
+        if (wrap) {
+            openLinkEditPopover(wrap);
+            return;
+        }
+        if (!linkEditPopover || !linkInputTitle || !linkInputUrl) return;
+        savedLinkRange = range.cloneRange();
+        currentEditingCard = null;
+        const txt = sel.toString().trim();
+        linkInputTitle.value = txt;
+        linkInputUrl.value = /^https?:\/\//i.test(txt) ? txt : "https://";
+        const rect = range.getBoundingClientRect();
+        const top = Math.min((rect.bottom || 120) + 8, window.innerHeight - 170);
+        const left = Math.min(Math.max(rect.left || 40, 10), Math.max(10, window.innerWidth - 310));
+        linkEditPopover.style.top = `${top}px`;
+        linkEditPopover.style.left = `${left}px`;
+        linkEditPopover.classList.remove("hidden");
+        setTimeout(() => {
+            linkInputUrl.focus();
+            linkInputUrl.select();
+        }, 30);
+    }
+
+    let openFindReplaceBar = null;
+    function initFindReplaceBar() {
+        const bar = document.getElementById("find-replace-bar");
+        const findInput = document.getElementById("find-input");
+        const replaceRow = document.getElementById("replace-row");
+        const replaceInput = document.getElementById("replace-input");
+        const countEl = document.getElementById("find-count");
+        const btnPrev = document.getElementById("btn-find-prev");
+        const btnNext = document.getElementById("btn-find-next");
+        const btnToggleReplace = document.getElementById("btn-toggle-replace");
+        const btnClose = document.getElementById("btn-close-find");
+        const btnReplaceOne = document.getElementById("btn-replace-one");
+        const btnReplaceAll = document.getElementById("btn-replace-all");
+        if (!bar || !findInput) return;
+
+        let matches = [];
+        let activeIdx = -1;
+
+        function collectMatches(query) {
+            matches = [];
+            if (!query) {
+                activeIdx = -1;
+                if (countEl) countEl.textContent = "0/0";
+                return;
+            }
+            const qLower = query.toLowerCase();
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, null);
+            let node;
+            while ((node = walker.nextNode())) {
+                if (!node.nodeValue) continue;
+                const valLower = node.nodeValue.toLowerCase();
+                let pos = 0;
+                while ((pos = valLower.indexOf(qLower, pos)) !== -1) {
+                    matches.push({ node, start: pos, end: pos + query.length });
+                    pos += query.length;
+                }
+            }
+            if (matches.length === 0) {
+                activeIdx = -1;
+                if (countEl) countEl.textContent = "0/0";
+            } else {
+                if (activeIdx < 0 || activeIdx >= matches.length) activeIdx = 0;
+                selectMatch(activeIdx);
+            }
+        }
+
+        function selectMatch(idx) {
+            if (matches.length === 0) return;
+            activeIdx = (idx + matches.length) % matches.length;
+            const m = matches[activeIdx];
+            if (countEl) countEl.textContent = `${activeIdx + 1}/${matches.length}`;
+            try {
+                const r = document.createRange();
+                r.setStart(m.node, m.start);
+                r.setEnd(m.node, m.end);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(r);
+                const parentEl = m.node.parentElement;
+                parentEl?.scrollIntoView?.({ block: "nearest" });
+            } catch (_) {}
+        }
+
+        openFindReplaceBar = function(withReplace = false) {
+            bar.classList.remove("hidden");
+            if (replaceRow) replaceRow.classList.toggle("hidden", !withReplace);
+            const sel = window.getSelection();
+            const selText = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+            if (selText && !selText.includes("\n")) {
+                findInput.value = selText;
+            }
+            collectMatches(findInput.value);
+            if (withReplace && findInput.value && replaceInput) {
+                replaceInput.focus();
+                replaceInput.select();
+            } else {
+                findInput.focus();
+                findInput.select();
+            }
+        };
+
+        findInput.addEventListener("input", () => {
+            activeIdx = 0;
+            collectMatches(findInput.value);
+        });
+        findInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                selectMatch(e.shiftKey ? activeIdx - 1 : activeIdx + 1);
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                bar.classList.add("hidden");
+                editor.focus();
+            }
+        });
+        btnPrev?.addEventListener("click", () => selectMatch(activeIdx - 1));
+        btnNext?.addEventListener("click", () => selectMatch(activeIdx + 1));
+        btnToggleReplace?.addEventListener("click", () => replaceRow?.classList.toggle("hidden"));
+        btnClose?.addEventListener("click", () => {
+            bar.classList.add("hidden");
+            editor.focus();
+        });
+
+        btnReplaceOne?.addEventListener("click", () => {
+            const q = findInput.value;
+            if (!q || matches.length === 0 || activeIdx < 0) return;
+            const m = matches[activeIdx];
+            const rep = replaceInput ? replaceInput.value : "";
+            const val = m.node.nodeValue;
+            m.node.nodeValue = val.slice(0, m.start) + rep + val.slice(m.end);
+            triggerSave();
+            updateEditorStats();
+            collectMatches(q);
+        });
+
+        btnReplaceAll?.addEventListener("click", () => {
+            const q = findInput.value;
+            if (!q) return;
+            collectMatches(q);
+            if (matches.length === 0) return;
+            const rep = replaceInput ? replaceInput.value : "";
+            const total = matches.length;
+            for (let i = matches.length - 1; i >= 0; i--) {
+                const m = matches[i];
+                const val = m.node.nodeValue;
+                m.node.nodeValue = val.slice(0, m.start) + rep + val.slice(m.end);
+            }
+            triggerSave();
+            updateEditorStats();
+            collectMatches(q);
+            showToast(`Đã thay thế ${total} vị trí!`, 2000);
+        });
+    }
+
+    initCodeBlockControls();
+    initToggleBlockControls();
+    initFindReplaceBar();
+    updateEditorStats();
     initTableControls();
+    initEditorContextMenu();
     initLinkControls();
     initBubbleToolbar();
     initSlashMenu();

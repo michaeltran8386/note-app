@@ -1,4 +1,6 @@
 #import <Cocoa/Cocoa.h>
+#include <mach/mach.h>
+#include <cmath>
 #include <iostream>
 #include <filesystem>
 #include <string>
@@ -8,6 +10,7 @@
 #include "core/markdown_engine.h"
 #include "core/reminder_manager.h"
 #include "core/share_service.h"
+#include "core/search_index.h"
 #include "platform/ipc_message.h"
 #include "platform/macos/window_controller_mac.h"
 #include "platform/macos/webview_host_mac.h"
@@ -44,6 +47,30 @@ static void HandleWebMessage(const std::string& raw_json) {
 
     if (msg.action == "request_init") {
         SendInitState();
+    } else if (msg.action == "open_external_file") {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSOpenPanel* panel = [NSOpenPanel openPanel];
+            panel.canChooseFiles = YES;
+            panel.canChooseDirectories = NO;
+            panel.allowsMultipleSelection = NO;
+            if ([panel runModal] == NSModalResponseOK && panel.URL) {
+                std::string fpath = [panel.URL.path UTF8String];
+                fs::path fp(fpath);
+                std::ifstream ifs(fp, std::ios::binary);
+                if (ifs.is_open()) {
+                    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                    std::string ext = fp.extension().string();
+                    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                    std::string html = (ext == ".md" || ext == ".markdown") ? MarkdownEngine::ParseToHtml(raw) : ("<pre class=\"readonly-pre\">" + raw + "</pre>");
+                    nlohmann::json reply;
+                    reply["title"] = fp.filename().string();
+                    reply["path"] = fpath;
+                    reply["markdown"] = raw;
+                    reply["content_html"] = html;
+                    g_webview.PostWebMessage(IPCBridge::Serialize("open_external_file_result", reply));
+                }
+            }
+        });
     } else if (msg.action == Actions::SAVE_NOTE || msg.action == "save_note") {
         std::string tab_id = msg.payload.value("tab_id", g_config.active_tab_id);
         std::string html = msg.payload.value("html", "");
@@ -56,6 +83,24 @@ static void HandleWebMessage(const std::string& raw_json) {
         }
         StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", tab_id, md);
         ReminderManager::Instance().SyncNoteReminders(tab_id, md);
+        std::string cur_title = tab_id;
+        for (const auto& tab : g_config.tabs) {
+            if (tab.first == tab_id) { cur_title = tab.second; break; }
+        }
+        SearchIndex::Instance().IndexNote(tab_id, cur_title, md);
+    } else if (msg.action == "search_notes") {
+        std::string q = msg.payload.value("query", "");
+        auto hits = SearchIndex::Instance().Search(q, 20);
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& h : hits) {
+            arr.push_back({
+                {"tab_id", h.tab_id},
+                {"title", h.title},
+                {"snippet", h.snippet},
+                {"match_type", h.match_type}
+            });
+        }
+        g_webview.PostWebMessage(IPCBridge::Serialize("search_notes_result", {{"query", q}, {"results", arr}}));
     } else if (msg.action == Actions::SWITCH_TAB || msg.action == "switch_tab") {
         std::string new_tab_id = msg.payload.value("tab_id", "");
         if (!new_tab_id.empty()) {
@@ -87,8 +132,9 @@ static void HandleWebMessage(const std::string& raw_json) {
     } else if (msg.action == Actions::DELETE_TAB || msg.action == "delete_tab") {
         std::string id = msg.payload.value("tab_id", "");
         if (!id.empty()) {
-            StorageManager::DeleteNote(g_base_dir + "/notes", id);
+            StorageManager::MoveNoteToTrash(g_base_dir + "/notes", id);
             ReminderManager::Instance().RemoveNoteReminders(id);
+            SearchIndex::Instance().RemoveNote(id);
 
             auto it = std::remove_if(g_config.tabs.begin(), g_config.tabs.end(),
                                      [&](const std::pair<std::string, std::string>& t) { return t.first == id; });
@@ -96,6 +142,45 @@ static void HandleWebMessage(const std::string& raw_json) {
             StorageManager::EnsureValidTabs(g_config);
             StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
         }
+    } else if (msg.action == "restore_tab") {
+        std::string id = msg.payload.value("tab_id", "");
+        std::string title = msg.payload.value("title", "Ghi chú khôi phục");
+        if (!id.empty() && StorageManager::IsValidTabId(id)) {
+            StorageManager::RestoreNoteFromTrash(g_base_dir + "/notes", id);
+            bool exists = false;
+            for (const auto& t : g_config.tabs) {
+                if (t.first == id) { exists = true; break; }
+            }
+            if (!exists) {
+                g_config.tabs.push_back({id, title});
+            }
+            g_config.active_tab_id = id;
+            StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            std::string restored_md = StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", id);
+            SearchIndex::Instance().IndexNote(id, title, restored_md);
+            SendInitState();
+        }
+    } else if (msg.action == "get_system_health") {
+        double ram_mb = 0.0;
+        mach_task_basic_info_data_t info;
+        mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+        if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+            ram_mb = std::round((info.resident_size / (1024.0 * 1024.0)) * 10.0) / 10.0;
+        }
+        auto count_files = [](const std::string& dir) -> int {
+            std::error_code ec;
+            if (!fs::exists(dir, ec)) return 0;
+            int cnt = 0;
+            for (const auto& _ : fs::directory_iterator(dir, ec)) { (void)_; ++cnt; }
+            return cnt;
+        };
+        g_webview.PostWebMessage(IPCBridge::Serialize("system_health_result", {
+            {"ram_mb", ram_mb},
+            {"tabs_count", static_cast<int>(g_config.tabs.size())},
+            {"indexed_count", static_cast<int>(SearchIndex::Instance().GetIndexedCount())},
+            {"backup_count", count_files(g_base_dir + "/notes/.backup")},
+            {"trash_count", count_files(g_base_dir + "/notes/.trash")}
+        }));
     } else if (msg.action == Actions::SAVE_IMAGE || msg.action == "save_image") {
         std::string b64 = msg.payload.value("data", "");
         std::string ext = msg.payload.value("ext", "png");
@@ -198,6 +283,7 @@ static void HandleWebMessage(const std::string& raw_json) {
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
     g_base_dir = PlatformUtilsMac::GetApplicationSupportPath();
     StorageManager::LoadConfig(g_base_dir + "/config.json", g_config);
+    SearchIndex::Instance().LoadAllFromDirectory(g_base_dir + "/notes", g_config.tabs);
 
     NSRect frame = NSMakeRect(g_config.window_x, g_config.window_y, g_config.window_w, g_config.window_h);
     g_window = [[NSWindow alloc] initWithContentRect:frame

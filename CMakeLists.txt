@@ -40,6 +40,7 @@ set(CORE_SOURCES
     src/core/storage_manager.cpp
     src/core/reminder_manager.cpp
     src/core/share_service.cpp
+    src/core/search_index.cpp
     src/platform/ipc_message.cpp
     src/core/mverse_api.cpp
 )
@@ -52,6 +53,7 @@ add_executable(test_reminder_parser tests/unit/test_reminder_parser.cpp src/core
 add_executable(test_reminder_manager tests/unit/test_reminder_manager.cpp src/core/reminder_manager.cpp src/core/markdown_engine.cpp)
 add_executable(test_share_contract tests/unit/test_share_contract.cpp src/core/share_service.cpp src/platform/ipc_message.cpp)
 add_executable(test_mverse_api tests/unit/test_mverse_api.cpp src/core/mverse_api.cpp)
+add_executable(test_search_index tests/unit/test_search_index.cpp src/core/search_index.cpp src/core/storage_manager.cpp)
 
 if(WIN32)
     add_executable(test_window_controller tests/test_window_controller.cpp src/platform/window_controller.cpp)
@@ -61,7 +63,7 @@ if(WIN32)
 endif()
 
 if(BUILD_TESTING)
-    set(TEST_TARGETS markdown_engine storage_manager ipc_message reminder_parser reminder_manager share_contract mverse_api)
+    set(TEST_TARGETS markdown_engine storage_manager ipc_message reminder_parser reminder_manager share_contract mverse_api search_index)
     if(WIN32)
         list(APPEND TEST_TARGETS window_controller secret_store)
     endif()
@@ -122,6 +124,7 @@ else()
             shell32
             winhttp
             crypt32
+            comdlg32
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/build/native/x64/WebView2LoaderStatic.lib
         )
     else()
@@ -132,6 +135,7 @@ else()
             shell32
             winhttp
             crypt32
+            comdlg32
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/build/native/x64/WebView2Loader.dll.lib
         )
     endif()

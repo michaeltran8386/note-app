@@ -36,8 +36,8 @@ int main() {
     assert(mgr.GetActiveCount() == 0);
     std::cout << "  ✓ Test 4: Canceled Task 2 successfully." << std::endl;
 
-    // Test 5: SyncNoteReminders
-    std::string md = "# Meeting\n- [ ] Plan sprint @14:30 15/11\n- [x] Send invites @10:00 15/11\n";
+    // Test 5: SyncNoteReminders (use dynamic future keyword @tomorrow 14:30 so test never expires by calendar date)
+    std::string md = "# Meeting\n- [ ] Plan sprint @tomorrow 14:30\n- [x] Send invites @tomorrow 10:00\n";
     mgr.SyncNoteReminders("note_2", md);
     assert(mgr.GetActiveCount() == 1);
     std::cout << "  ✓ Test 5: SyncNoteReminders synced 1 active task from Markdown." << std::endl;

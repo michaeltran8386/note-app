@@ -101,10 +101,25 @@ void test_atomic_overwrite_leaves_no_tmp() {
     std::filesystem::remove_all(notes_dir);
 }
 
+void test_move_to_trash_and_restore() {
+    std::string notes_dir = "test_notes_trash";
+    std::filesystem::remove_all(notes_dir);
+    ASSERT_TRUE(StorageManager::SaveNoteMarkdown(notes_dir, "tab_trash_1", "Nội dung cần khôi phục"));
+    ASSERT_TRUE(StorageManager::MoveNoteToTrash(notes_dir, "tab_trash_1"));
+    ASSERT_FALSE(std::filesystem::exists(notes_dir + "/tab_trash_1.md"));
+    ASSERT_TRUE(std::filesystem::exists(notes_dir + "/.trash/tab_trash_1.md"));
+    ASSERT_TRUE(StorageManager::RestoreNoteFromTrash(notes_dir, "tab_trash_1"));
+    ASSERT_TRUE(std::filesystem::exists(notes_dir + "/tab_trash_1.md"));
+    ASSERT_FALSE(std::filesystem::exists(notes_dir + "/.trash/tab_trash_1.md"));
+    ASSERT_STR_EQ(StorageManager::LoadNoteMarkdown(notes_dir, "tab_trash_1").c_str(), "Nội dung cần khôi phục");
+    std::filesystem::remove_all(notes_dir);
+}
+
 int main() {
     std::cout << "Running Storage Manager Tests..." << std::endl;
     test_rejects_unsafe_tab_ids_and_ext();
     test_atomic_overwrite_leaves_no_tmp();
+    test_move_to_trash_and_restore();
     test_storage_config_and_utf8();
     test_storage_fallback_on_empty_tabs();
     test_save_and_load_markdown();

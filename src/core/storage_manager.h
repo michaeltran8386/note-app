@@ -27,6 +27,8 @@ public:
 
     static std::string SaveAssetImage(const std::string& assets_dir, const std::vector<uint8_t>& image_bytes, const std::string& ext = "png");
     static bool DeleteNote(const std::string& notes_dir, const std::string& tab_id);
+    static bool MoveNoteToTrash(const std::string& notes_dir, const std::string& tab_id);
+    static bool RestoreNoteFromTrash(const std::string& notes_dir, const std::string& tab_id);
 
     // Đảm bảo cấu hình luôn có ít nhất 1 tab hợp lệ
     static void EnsureValidTabs(AppConfig& config);

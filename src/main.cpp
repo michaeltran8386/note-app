@@ -2,6 +2,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <commdlg.h>
+#include <psapi.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -10,6 +12,7 @@
 #include "core/markdown_engine.h"
 #include "core/reminder_manager.h"
 #include "core/share_service.h"
+#include "core/search_index.h"
 #include "platform/window_controller.h"
 #include "platform/webview_host.h"
 #include "platform/ipc_message.h"
@@ -169,6 +172,8 @@ static std::string ResolveRedirectUrl(const std::string& short_url) {
 }
 
 #define TIMER_REMINDER_ID 1001
+#define TIMER_SYNC_ID 1002
+#define HOTKEY_QUICK_SHOW_ID 2001
 #define WM_TRAY_NOTIFICATION (WM_APP + 101)
 #define WM_POST_WEBVIEW_MESSAGE (WM_APP + 102)
 #define WM_RUN_ON_UI (WM_APP + 103)
@@ -177,6 +182,39 @@ static AppConfig g_config;
 static WebViewHost g_webview;
 static HWND g_hwnd = nullptr;
 static std::string g_base_dir;
+static fs::file_time_type g_config_mtime{};
+static bool g_has_config_mtime = false;
+static fs::file_time_type g_active_note_mtime{};
+static bool g_has_note_mtime = false;
+
+static bool GetFileMtime(const std::string& path, fs::file_time_type& out) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) return false;
+    auto t = fs::last_write_time(path, ec);
+    if (ec) return false;
+    out = t;
+    return true;
+}
+
+static void RecordLocalConfigWrite() {
+    g_has_config_mtime = GetFileMtime(g_base_dir + "/config.json", g_config_mtime);
+}
+
+static void RecordLocalNoteWrite(const std::string& tab_id) {
+    if (tab_id == g_config.active_tab_id) {
+        g_has_note_mtime = GetFileMtime(g_base_dir + "/notes/" + tab_id + ".md", g_active_note_mtime);
+    }
+}
+
+static void MergeDiskTabsIntoConfig() {
+    fs::file_time_type disk_mt{};
+    if (GetFileMtime(g_base_dir + "/config.json", disk_mt) && (!g_has_config_mtime || disk_mt != g_config_mtime)) {
+        AppConfig disk_cfg;
+        if (StorageManager::LoadConfig(g_base_dir + "/config.json", disk_cfg)) {
+            g_config.tabs = disk_cfg.tabs;
+        }
+    }
+}
 
 void PostWebMessageSafe(const std::string& serialized_msg) {
     if (!g_hwnd) return;
@@ -228,7 +266,57 @@ static mverse::SaveTracker g_mv_saves;
 static std::set<std::string> g_mv_reload_after_save;
 // Tăng mỗi lần gửi init_state: phản hồi API về muộn cho tab cũ thì bỏ.
 static uint64_t g_view_seq = 0;
+static std::wstring g_startup_file;
 void SendInitState();
+
+static std::string EscapeHtmlText(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else out += c;
+    }
+    return out;
+}
+
+static void OpenExternalFileViewOnly(const fs::path& file_path) {
+    std::error_code ec;
+    if (!fs::exists(file_path, ec) || !fs::is_regular_file(file_path, ec)) {
+        PostWebMessageSafe(IPCBridge::Serialize("open_external_file_error", {{"error", "Không tìm thấy tệp tin."}}));
+        return;
+    }
+    auto fsize = fs::file_size(file_path, ec);
+    if (ec || fsize > 5 * 1024 * 1024) {
+        PostWebMessageSafe(IPCBridge::Serialize("open_external_file_error", {{"error", "Tệp tin quá lớn (> 5MB)."}}));
+        return;
+    }
+    std::ifstream ifs(file_path, std::ios::binary);
+    if (!ifs.is_open()) {
+        PostWebMessageSafe(IPCBridge::Serialize("open_external_file_error", {{"error", "Không thể đọc tệp tin."}}));
+        return;
+    }
+    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    std::string ext = file_path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+
+    std::string html;
+    if (ext == ".md" || ext == ".markdown") {
+        html = MarkdownEngine::ParseToHtml(raw);
+    } else {
+        html = "<pre class=\"readonly-pre\">" + EscapeHtmlText(raw) + "</pre>";
+    }
+
+    auto u8_to_str = [](const auto& u) { return std::string(u.begin(), u.end()); };
+    nlohmann::json reply;
+    reply["title"] = u8_to_str(file_path.filename().u8string());
+    reply["path"] = u8_to_str(file_path.u8string());
+    reply["markdown"] = raw;
+    reply["content_html"] = html;
+    PostWebMessageSafe(IPCBridge::Serialize("open_external_file_result", reply));
+}
 
 // Gửi PATCH kế tiếp của note (nếu có) trên thread nền; kết quả báo save_result (B3 D5, D6, D7).
 static void PumpMverseSave(const std::string& note_id) {
@@ -368,6 +456,31 @@ void HandleWebMessage(const std::string& raw_json) {
 
     if (msg.action == "request_init") {
         SendInitState();
+        if (!g_startup_file.empty()) {
+            fs::path p(g_startup_file);
+            g_startup_file.clear();
+            OpenExternalFileViewOnly(p);
+        }
+    } else if (msg.action == "open_external_file") {
+        std::string req_path = msg.payload.value("path", "");
+        if (!req_path.empty()) {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, req_path.c_str(), -1, nullptr, 0);
+            std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+            if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, req_path.c_str(), -1, &wpath[0], wlen);
+            OpenExternalFileViewOnly(fs::path(wpath));
+        } else {
+            wchar_t file_buf[MAX_PATH] = {0};
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = g_hwnd;
+            ofn.lpstrFilter = L"Tệp văn bản & Markdown (*.md;*.txt;*.log;*.json;*.csv)\0*.md;*.markdown;*.txt;*.log;*.json;*.csv\0Tất cả tệp (*.*)\0*.*\0";
+            ofn.lpstrFile = file_buf;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameW(&ofn)) {
+                OpenExternalFileViewOnly(fs::path(file_buf));
+            }
+        }
     } else if (msg.action == Actions::SAVE_NOTE || msg.action == "save_note") {
         std::string tab_id = msg.payload.value("tab_id", g_config.active_tab_id);
         std::string html = msg.payload.value("html", "");
@@ -392,28 +505,54 @@ void HandleWebMessage(const std::string& raw_json) {
             return;
         }
         bool saved = StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", tab_id, md);
+        if (saved) RecordLocalNoteWrite(tab_id);
         // Báo kết quả để UI hiện lỗi khi không ghi được (trước đây thất bại im lặng).
         g_webview.PostWebMessage(IPCBridge::Serialize("save_result",
             {{"tab_id", tab_id}, {"ok", saved}, {"error_code", saved ? "" : "WRITE_FAILED"}}));
         if (!saved) return;
 
-        // Cập nhật lại reminder scheduler tức thì theo nội dung vừa lưu
+        // Cập nhật lại reminder scheduler và chỉ mục tìm kiếm tức thì theo nội dung vừa lưu
         ReminderManager::Instance().SyncNoteReminders(tab_id, md);
+        std::string cur_title = tab_id;
+        for (const auto& tab : g_config.tabs) {
+            if (tab.first == tab_id) { cur_title = tab.second; break; }
+        }
+        SearchIndex::Instance().IndexNote(tab_id, cur_title, md);
+    } else if (msg.action == "search_notes") {
+        std::string q = msg.payload.value("query", "");
+        auto hits = SearchIndex::Instance().Search(q, 20);
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& h : hits) {
+            arr.push_back({
+                {"tab_id", h.tab_id},
+                {"title", h.title},
+                {"snippet", h.snippet},
+                {"match_type", h.match_type}
+            });
+        }
+        g_webview.PostWebMessage(IPCBridge::Serialize("search_notes_result", {{"query", q}, {"results", arr}}));
     } else if (msg.action == Actions::SWITCH_TAB || msg.action == "switch_tab") {
         std::string new_tab_id = msg.payload.value("tab_id", "");
         if (!new_tab_id.empty()) {
+            MergeDiskTabsIntoConfig();
             g_config.active_tab_id = new_tab_id;
             StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            RecordLocalConfigWrite();
+            g_has_note_mtime = GetFileMtime(g_base_dir + "/notes/" + new_tab_id + ".md", g_active_note_mtime);
             SendInitState();
         }
     } else if (msg.action == Actions::CREATE_TAB || msg.action == "create_tab") {
         std::string id = msg.payload.value("id", "");
         std::string title = msg.payload.value("title", "Ghi chú mới");
         if (!id.empty() && !IsMverseTab(id)) {  // tab M-VERSE chỉ do native tạo (mverse_open/mverse_create)
+            MergeDiskTabsIntoConfig();
             g_config.tabs.push_back({id, title});
             g_config.active_tab_id = id;
             StorageManager::SaveNoteMarkdown(g_base_dir + "/notes", id, "");
             StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            RecordLocalConfigWrite();
+            RecordLocalNoteWrite(id);
+            SearchIndex::Instance().IndexNote(id, title, "");
         }
     } else if (msg.action == Actions::RENAME_TAB || msg.action == "rename_tab") {
         std::string id = msg.payload.value("tab_id", "");
@@ -431,8 +570,10 @@ void HandleWebMessage(const std::string& raw_json) {
                 if (tab.first == id) tab.second = title;
             }
             StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            RecordLocalConfigWrite();
             PumpMverseSave(note_id);
         } else if (!id.empty() && !title.empty()) {
+            MergeDiskTabsIntoConfig();
             for (auto& tab : g_config.tabs) {
                 if (tab.first == id) {
                     tab.second = title;
@@ -440,6 +581,8 @@ void HandleWebMessage(const std::string& raw_json) {
                 }
             }
             StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            RecordLocalConfigWrite();
+            SearchIndex::Instance().UpdateTitle(id, title);
         }
     } else if (msg.action == Actions::DELETE_TAB || msg.action == "delete_tab") {
         std::string id = msg.payload.value("tab_id", "");
@@ -447,16 +590,59 @@ void HandleWebMessage(const std::string& raw_json) {
             if (IsMverseTab(id)) {
                 // Chỉ đóng tab; note vẫn còn trên M-VERSE (xóa thuộc B5). Lần lưu đang bay vẫn chạy nốt.
             } else {
-                StorageManager::DeleteNote(g_base_dir + "/notes", id);
+                StorageManager::MoveNoteToTrash(g_base_dir + "/notes", id);
                 ReminderManager::Instance().RemoveNoteReminders(id);
+                SearchIndex::Instance().RemoveNote(id);
             }
-
+            MergeDiskTabsIntoConfig();
             auto it = std::remove_if(g_config.tabs.begin(), g_config.tabs.end(),
                                      [&](const std::pair<std::string, std::string>& t) { return t.first == id; });
             g_config.tabs.erase(it, g_config.tabs.end());
             StorageManager::EnsureValidTabs(g_config);
             StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            RecordLocalConfigWrite();
         }
+    } else if (msg.action == "restore_tab") {
+        std::string id = msg.payload.value("tab_id", "");
+        std::string title = msg.payload.value("title", "Ghi chú khôi phục");
+        if (!id.empty() && !IsMverseTab(id) && StorageManager::IsValidTabId(id)) {
+            StorageManager::RestoreNoteFromTrash(g_base_dir + "/notes", id);
+            MergeDiskTabsIntoConfig();
+            bool exists = false;
+            for (const auto& t : g_config.tabs) {
+                if (t.first == id) { exists = true; break; }
+            }
+            if (!exists) {
+                g_config.tabs.push_back({id, title});
+            }
+            g_config.active_tab_id = id;
+            StorageManager::SaveConfig(g_base_dir + "/config.json", g_config);
+            RecordLocalConfigWrite();
+            std::string restored_md = StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", id);
+            SearchIndex::Instance().IndexNote(id, title, restored_md);
+            g_has_note_mtime = GetFileMtime(g_base_dir + "/notes/" + id + ".md", g_active_note_mtime);
+            SendInitState();
+        }
+    } else if (msg.action == "get_system_health") {
+        PROCESS_MEMORY_COUNTERS pmc{};
+        double ram_mb = 0.0;
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+            ram_mb = std::round((pmc.WorkingSetSize / (1024.0 * 1024.0)) * 10.0) / 10.0;
+        }
+        auto count_files = [](const std::string& dir) -> int {
+            std::error_code ec;
+            if (!fs::exists(dir, ec)) return 0;
+            int cnt = 0;
+            for (const auto& _ : fs::directory_iterator(dir, ec)) { (void)_; ++cnt; }
+            return cnt;
+        };
+        g_webview.PostWebMessage(IPCBridge::Serialize("system_health_result", {
+            {"ram_mb", ram_mb},
+            {"tabs_count", static_cast<int>(g_config.tabs.size())},
+            {"indexed_count", static_cast<int>(SearchIndex::Instance().GetIndexedCount())},
+            {"backup_count", count_files(g_base_dir + "/notes/.backup")},
+            {"trash_count", count_files(g_base_dir + "/notes/.trash")}
+        }));
     } else if (msg.action == "import_shared_note") {
         std::string mode = msg.payload.value("mode", "current");
         std::string md = msg.payload.value("markdown", "");
@@ -850,6 +1036,52 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     reply["display_time"] = item.display_time;
                     g_webview.PostWebMessage(IPCBridge::Serialize(Actions::REMINDER_TRIGGERED, reply));
                 }
+            } else if (wParam == TIMER_SYNC_ID) {
+                // Đồng bộ tab & nội dung giữa nhiều cửa sổ NoteLocal (trên các Virtual Desktop khác nhau)
+                fs::file_time_type disk_cfg_mt{};
+                if (GetFileMtime(g_base_dir + "/config.json", disk_cfg_mt) &&
+                    (!g_has_config_mtime || disk_cfg_mt != g_config_mtime)) {
+                    g_config_mtime = disk_cfg_mt;
+                    g_has_config_mtime = true;
+                    AppConfig disk_cfg;
+                    if (StorageManager::LoadConfig(g_base_dir + "/config.json", disk_cfg)) {
+                        std::string my_tab = g_config.active_tab_id;
+                        g_config.tabs = disk_cfg.tabs;
+                        bool still_exists = false;
+                        for (const auto& t : g_config.tabs) {
+                            if (t.first == my_tab) { still_exists = true; break; }
+                        }
+                        if (!still_exists) {
+                            g_config.active_tab_id = disk_cfg.active_tab_id;
+                            g_has_note_mtime = false;
+                        }
+                        SearchIndex::Instance().LoadAllFromDirectory(g_base_dir + "/notes", g_config.tabs);
+                        g_webview.PostWebMessage(IPCBridge::Serialize("sync_tabs", {
+                            {"tabs", TabsJson()},
+                            {"active_tab_id", g_config.active_tab_id}
+                        }));
+                    }
+                }
+
+                if (!g_config.active_tab_id.empty() && !IsMverseTab(g_config.active_tab_id)) {
+                    std::string note_path = g_base_dir + "/notes/" + g_config.active_tab_id + ".md";
+                    fs::file_time_type disk_note_mt{};
+                    if (GetFileMtime(note_path, disk_note_mt) &&
+                        (!g_has_note_mtime || disk_note_mt != g_active_note_mtime)) {
+                        g_active_note_mtime = disk_note_mt;
+                        g_has_note_mtime = true;
+                        std::string md = StorageManager::LoadNoteMarkdown(g_base_dir + "/notes", g_config.active_tab_id);
+                        std::string cur_title = g_config.active_tab_id;
+                        for (const auto& t : g_config.tabs) {
+                            if (t.first == g_config.active_tab_id) { cur_title = t.second; break; }
+                        }
+                        SearchIndex::Instance().IndexNote(g_config.active_tab_id, cur_title, md);
+                        g_webview.PostWebMessage(IPCBridge::Serialize("sync_note_content", {
+                            {"tab_id", g_config.active_tab_id},
+                            {"content_html", MarkdownEngine::ParseToHtml(md)}
+                        }));
+                    }
+                }
             }
             return 0;
         }
@@ -895,8 +1127,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             DestroyWindow(hwnd);
             return 0;
         }
+        case WM_HOTKEY: {
+            if (wParam == HOTKEY_QUICK_SHOW_ID) {
+                if (IsIconic(hwnd)) {
+                    ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
+                SetForegroundWindow(hwnd);
+                g_webview.SetFocus();
+            }
+            return 0;
+        }
         case WM_DESTROY: {
+            UnregisterHotKey(hwnd, HOTKEY_QUICK_SHOW_ID);
             KillTimer(hwnd, TIMER_REMINDER_ID);
+            KillTimer(hwnd, TIMER_SYNC_ID);
             NotificationService::Instance().RemoveTrayIcon();
             PostQuitMessage(0);
             return 0;
@@ -917,9 +1163,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     while (!fs::exists(app_dir / "src") && app_dir.has_parent_path() && app_dir != app_dir.parent_path()) {
         app_dir = app_dir.parent_path();
     }
+    wchar_t override_buf[MAX_PATH * 4]{};
+    DWORD override_len = GetEnvironmentVariableW(L"NOTELOCAL_DATA_DIR", override_buf, MAX_PATH * 4);
+    if (override_len > 0 && override_len < MAX_PATH * 4) {
+        app_dir = fs::path(override_buf);
+        fs::create_directories(app_dir);
+    }
     g_base_dir = app_dir.generic_string();
 
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+        if (argc >= 2 && argv[1] && argv[1][0] != L'-') {
+            g_startup_file = argv[1];
+        }
+        LocalFree(argv);
+    }
+
     StorageManager::LoadConfig(g_base_dir + "/config.json", g_config);
+    RecordLocalConfigWrite();
+    g_has_note_mtime = GetFileMtime(g_base_dir + "/notes/" + g_config.active_tab_id + ".md", g_active_note_mtime);
+    SearchIndex::Instance().LoadAllFromDirectory(g_base_dir + "/notes", g_config.tabs);
 
     const wchar_t CLASS_NAME[] = L"NoteLocalWindowClass";
     HICON hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
@@ -955,6 +1219,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // Khởi tạo NotificationService và Timer định thời 3s (kiểm tra nhắc hẹn chính xác)
     NotificationService::Instance().Init(g_hwnd, WM_TRAY_NOTIFICATION, hIconSm);
     SetTimer(g_hwnd, TIMER_REMINDER_ID, 3000, nullptr);
+    SetTimer(g_hwnd, TIMER_SYNC_ID, 1200, nullptr);
+    RegisterHotKey(g_hwnd, HOTKEY_QUICK_SHOW_ID, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE);
 
     ShowWindow(g_hwnd, nCmdShow);
     UpdateWindow(g_hwnd);

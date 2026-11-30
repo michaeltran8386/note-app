@@ -127,6 +127,15 @@ bool StorageManager::SaveNoteMarkdown(const std::string& notes_dir, const std::s
             fs::create_directories(notes_dir);
         }
         std::string file_path = notes_dir + "/" + tab_id + ".md";
+        std::error_code ec;
+        if (fs::exists(file_path, ec)) {
+            auto old_sz = fs::file_size(file_path, ec);
+            if (!ec && old_sz > 64 && markdown_content.size() * 2 < old_sz) {
+                std::string bak_dir = notes_dir + "/.backup";
+                fs::create_directories(bak_dir, ec);
+                fs::copy_file(file_path, bak_dir + "/" + tab_id + ".md.bak", fs::copy_options::overwrite_existing, ec);
+            }
+        }
         return WriteFileAtomic(file_path, markdown_content.data(), markdown_content.size());
     } catch (...) {
         return false;
@@ -180,6 +189,44 @@ bool StorageManager::DeleteNote(const std::string& notes_dir, const std::string&
             return fs::remove(file_path);
         }
         return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool StorageManager::MoveNoteToTrash(const std::string& notes_dir, const std::string& tab_id) {
+    if (!IsValidTabId(tab_id)) return false;
+    try {
+        std::string file_path = notes_dir + "/" + tab_id + ".md";
+        if (!fs::exists(file_path)) return true;
+        std::error_code ec;
+        std::string trash_dir = notes_dir + "/.trash";
+        fs::create_directories(trash_dir, ec);
+        std::string dest_path = trash_dir + "/" + tab_id + ".md";
+        fs::copy_file(file_path, dest_path, fs::copy_options::overwrite_existing, ec);
+        if (!ec) {
+            return fs::remove(file_path, ec);
+        }
+        return fs::remove(file_path, ec);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool StorageManager::RestoreNoteFromTrash(const std::string& notes_dir, const std::string& tab_id) {
+    if (!IsValidTabId(tab_id)) return false;
+    try {
+        std::string trash_path = notes_dir + "/.trash/" + tab_id + ".md";
+        std::string dest_path = notes_dir + "/" + tab_id + ".md";
+        std::error_code ec;
+        if (fs::exists(trash_path, ec)) {
+            fs::copy_file(trash_path, dest_path, fs::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                fs::remove(trash_path, ec);
+                return true;
+            }
+        }
+        return fs::exists(dest_path, ec);
     } catch (...) {
         return false;
     }

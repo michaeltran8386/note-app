@@ -28,11 +28,26 @@
             </button>
         </div>
         <div id="header-actions">
+            <!-- Mở file ngoài ở chế độ Chỉ xem (Ctrl + O) -->
+            <button id="btn-open-file" class="action-btn" title="Mở file chỉ xem (Ctrl + O)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open">
+                    <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
+                </svg>
+            </button>
             <!-- Tìm kiếm tab (Ctrl + /) -->
             <button id="btn-search-tab" class="action-btn" title="Tìm tab nhanh (Ctrl + /)">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search">
                     <circle cx="11" cy="11" r="8"/>
                     <path d="m21 21-4.3-4.3"/>
+                </svg>
+            </button>
+            <!-- Vẽ tay & Sơ đồ Vector (120Hz Ink Canvas) -->
+            <button id="btn-insert-draw" class="action-btn" title="Vẽ tay & Sơ đồ Vector (/draw)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pen-tool">
+                    <path d="M12 19l7-7 3 3-7 7-3-3z"/>
+                    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>
+                    <path d="M2 2l7.586 7.586"/>
+                    <circle cx="11" cy="11" r="2"/>
                 </svg>
             </button>
             <!-- Chèn Bảng (Table) phong cách Office -->
@@ -113,13 +128,25 @@
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-heading-1"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/></svg>
                 <span>Chuyển thành Tiêu đề 1</span>
             </div>
+            <div class="block-menu-item" data-action="turn-h3">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/></svg>
+                <span>Chuyển thành Tiêu đề 3</span>
+            </div>
             <div class="block-menu-item" data-action="turn-callout">
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
                 <span>Chuyển thành Hộp lưu ý (Callout)</span>
             </div>
+            <div class="block-menu-item" data-action="turn-toggle">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+                <span>Chuyển thành Danh sách thu gọn (Toggle)</span>
+            </div>
             <div class="block-menu-item" data-action="turn-quote">
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.75-2-2-2H4c-1.25 0-2 .75-2 2v6c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.75-2-2-2h-4c-1.25 0-2 .75-2 2v6c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/></svg>
                 <span>Chuyển thành Trích dẫn (Quote)</span>
+            </div>
+            <div class="block-menu-item" data-action="turn-code">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                <span>Chuyển thành Khối mã (Code)</span>
             </div>
             <div class="block-menu-item" data-action="turn-text">
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-type"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/></svg>
@@ -132,7 +159,30 @@
             <button id="btn-mverse-retry" class="btn-text hidden">Lưu lại</button>
             <button id="btn-mverse-reload" class="btn-text">Tải lại</button>
         </div>
+        <div id="readonly-banner" class="readonly-banner hidden" role="status">
+            <span id="readonly-banner-text">🔒 Chế độ chỉ xem</span>
+            <button type="button" id="btn-copy-readonly-to-note" class="btn-accent">Lưu thành ghi chú mới</button>
+        </div>
+
+        <!-- Find & Replace Bar (Ctrl + F / Ctrl + H) -->
+        <div id="find-replace-bar" class="find-replace-bar hidden" role="search">
+            <div class="find-row">
+                <input type="text" id="find-input" placeholder="Tìm trong ghi chú..." autocomplete="off">
+                <span id="find-count" class="find-count">0/0</span>
+                <button type="button" id="btn-find-prev" class="find-nav-btn" title="Trước (Shift+Enter)">↑</button>
+                <button type="button" id="btn-find-next" class="find-nav-btn" title="Tiếp (Enter)">↓</button>
+                <button type="button" id="btn-toggle-replace" class="find-nav-btn" title="Hiện/Ẩn Thay thế (Ctrl+H)">⇄</button>
+                <button type="button" id="btn-close-find" class="find-nav-btn" title="Đóng (Esc)">✕</button>
+            </div>
+            <div id="replace-row" class="find-row replace-row hidden">
+                <input type="text" id="replace-input" placeholder="Thay thế bằng..." autocomplete="off">
+                <button type="button" id="btn-replace-one" class="btn-secondary btn-xs">Thay 1</button>
+                <button type="button" id="btn-replace-all" class="btn-accent btn-xs">Tất cả</button>
+            </div>
+        </div>
+
         <div id="editor" contenteditable="true" spellcheck="false" data-placeholder="Viết ghi chú... (gõ / để mở menu lệnh, gõ [] tạo To-Do, gõ - tạo gạch đầu dòng, Ctrl+J gọi AI)"></div>
+        <div id="editor-stats-bar" class="editor-stats-bar" aria-live="polite">0 từ • 0 ký tự</div>
         
         <!-- Image Resizer Overlay -->
         <div id="image-resizer-box" class="hidden">
@@ -202,9 +252,17 @@
                 <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-heading-2"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/></svg></span>
                 <div class="slash-info"><span class="slash-title">Tiêu đề vừa</span><span class="slash-desc">Tiêu đề phân mục cấp 2</span></div>
             </div>
+            <div class="slash-item" data-command="h3">
+                <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/></svg></span>
+                <div class="slash-info"><span class="slash-title">Tiêu đề nhỏ</span><span class="slash-desc">Tiêu đề phụ cấp 3 (###)</span></div>
+            </div>
             <div class="slash-item" data-command="table">
                 <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-table"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/></svg></span>
                 <div class="slash-info"><span class="slash-title">Bảng biểu</span><span class="slash-desc">Chèn bảng dữ liệu</span></div>
+            </div>
+            <div class="slash-item" data-command="code">
+                <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-code-2"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg></span>
+                <div class="slash-info"><span class="slash-title">Khối mã (Code)</span><span class="slash-desc">Chèn đoạn code có nút Copy</span></div>
             </div>
             <div class="slash-item" data-command="quote">
                 <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-quote"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/></svg></span>
@@ -213,6 +271,14 @@
             <div class="slash-item" data-command="callout">
                 <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-lightbulb"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg></span>
                 <div class="slash-info"><span class="slash-title">Hộp nổi bật</span><span class="slash-desc">Khối ghi chú viền màu nổi bật</span></div>
+            </div>
+            <div class="slash-item" data-command="toggle">
+                <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>
+                <div class="slash-info"><span class="slash-title">Danh sách thu gọn (Toggle)</span><span class="slash-desc">Ẩn/hiện nội dung bên trong (>> )</span></div>
+            </div>
+            <div class="slash-item" data-command="draw">
+                <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg></span>
+                <div class="slash-info"><span class="slash-title">Bảng vẽ Vector</span><span class="slash-desc">Vẽ sơ đồ, viết tay mượt 120Hz</span></div>
             </div>
             <div class="slash-item" data-command="divider">
                 <span class="slash-icon"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minus"><line x1="5" x2="19" y1="12" y2="12"/></svg></span>
@@ -343,6 +409,52 @@
         <div class="table-menu-item danger" data-action="delete-table">
             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
             <span>Xóa toàn bộ bảng</span>
+        </div>
+    </div>
+
+    <!-- Editor Context Menu (Chuột phải vùng soạn thảo & văn bản đã chọn) -->
+    <div id="editor-context-menu" class="table-context-menu editor-context-menu hidden">
+        <div class="table-menu-item" data-action="copy">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            <span>Sao chép</span>
+            <span class="ctx-shortcut">Ctrl+C</span>
+        </div>
+        <div class="table-menu-item" data-action="cut">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></svg>
+            <span>Cắt</span>
+            <span class="ctx-shortcut">Ctrl+X</span>
+        </div>
+        <div class="table-menu-item" data-action="paste">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+            <span>Dán</span>
+            <span class="ctx-shortcut">Ctrl+V</span>
+        </div>
+        <div class="table-menu-item" data-action="select-all">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3a2 2 0 0 0-2 2"/><path d="M19 3a2 2 0 0 1 2 2"/><path d="M21 19a2 2 0 0 1-2 2"/><path d="M5 21a2 2 0 0 1-2-2"/><path d="M9 3h1"/><path d="M9 21h1"/><path d="M14 3h1"/><path d="M14 21h1"/><path d="M3 9v1"/><path d="M21 9v1"/><path d="M3 14v1"/><path d="M21 14v1"/></svg>
+            <span>Chọn tất cả</span>
+            <span class="ctx-shortcut">Ctrl+A</span>
+        </div>
+        <div class="table-menu-divider" data-editor-only="true"></div>
+        <div class="table-menu-item" data-action="bold" data-editor-only="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8Z"/></svg>
+            <span>In đậm</span>
+            <span class="ctx-shortcut">Ctrl+B</span>
+        </div>
+        <div class="table-menu-item" data-action="italic" data-editor-only="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></svg>
+            <span>In nghiêng</span>
+            <span class="ctx-shortcut">Ctrl+I</span>
+        </div>
+        <div class="table-menu-item" data-action="ask-ai" data-editor-only="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            <span>Hỏi AI về đoạn này</span>
+            <span class="ctx-shortcut">Ctrl+J</span>
+        </div>
+        <div class="table-menu-divider"></div>
+        <div class="table-menu-item danger" data-action="delete">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            <span>Xóa vùng chọn</span>
+            <span class="ctx-shortcut">Del</span>
         </div>
     </div>
 
@@ -499,6 +611,10 @@
                 <button type="button" class="settings-tab-btn" data-tab="mverse">
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-link"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                     <span>M-VERSE</span>
+                </button>
+                <button type="button" class="settings-tab-btn" data-tab="health">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                    <span>Hệ thống</span>
                 </button>
             </div>
 
@@ -694,6 +810,41 @@
                     </div>
                     <p id="mverse-status" class="helper-text" role="status">Chưa kiểm tra kết nối.</p>
                 </div>
+
+                <!-- Tab 5: System Health Diagnostics -->
+                <div id="tab-pane-health" class="settings-tab-pane hidden">
+                    <div class="health-header-row">
+                        <span class="settings-section-title">Sức khỏe hệ thống NoteLocal</span>
+                        <button type="button" id="btn-refresh-health" class="btn-secondary btn-xs">Làm mới</button>
+                    </div>
+                    <div class="health-stats-grid">
+                        <div class="health-stat-card">
+                            <span class="health-stat-label">Bộ nhớ RAM</span>
+                            <strong id="health-ram" class="health-stat-value">— MB</strong>
+                        </div>
+                        <div class="health-stat-card">
+                            <span class="health-stat-label">Số tab đang mở</span>
+                            <strong id="health-tabs" class="health-stat-value">—</strong>
+                        </div>
+                        <div class="health-stat-card">
+                            <span class="health-stat-label">Ghi chú đã lập chỉ mục</span>
+                            <strong id="health-indexed" class="health-stat-value">—</strong>
+                        </div>
+                        <div class="health-stat-card">
+                            <span class="health-stat-label">Bản sao lưu (.backup)</span>
+                            <strong id="health-backups" class="health-stat-value">—</strong>
+                        </div>
+                        <div class="health-stat-card">
+                            <span class="health-stat-label">Thùng rác (.trash)</span>
+                            <strong id="health-trash" class="health-stat-value">—</strong>
+                        </div>
+                        <div class="health-stat-card">
+                            <span class="health-stat-label">Bảo mật IPC</span>
+                            <strong class="health-stat-value health-ok">notelocal.app ✓</strong>
+                        </div>
+                    </div>
+                    <p id="health-updated-at" class="helper-text">Mở tab này để đọc số liệu tiến trình C++ theo thời gian thực. Nhấn Ctrl+Shift+T để khôi phục tab vừa xóa từ thùng rác.</p>
+                </div>
             </div>
 
             <div class="modal-actions">
@@ -713,9 +864,66 @@
         <img id="lightbox-img" src="" alt="Ảnh phóng to chi tiết">
     </div>
 
+    <!-- Drawing & Vector Ink Canvas Modal (120Hz) -->
+    <div id="draw-modal" class="modal-overlay hidden">
+        <div class="modal-card draw-modal-card">
+            <div class="draw-header">
+                <div class="draw-title-wrap">
+                    <span>Bảng vẽ Vector NoteLocal</span>
+                    <span id="draw-ai-status" class="helper-text"></span>
+                </div>
+                <button id="btn-close-draw" class="icon-btn-close" title="Đóng (Esc)">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+            <div class="draw-toolbar">
+                <div class="draw-tool-group" title="Công cụ vẽ">
+                    <button type="button" class="draw-tool-btn active" data-tool="pen">Bút mực</button>
+                    <button type="button" class="draw-tool-btn" data-tool="highlighter">Dạ quang</button>
+                    <button type="button" class="draw-tool-btn" data-tool="line">Đoạn thẳng</button>
+                    <button type="button" class="draw-tool-btn" data-tool="arrow">Mũi tên</button>
+                    <button type="button" class="draw-tool-btn" data-tool="rect">Hình chữ nhật</button>
+                    <button type="button" class="draw-tool-btn" data-tool="circle">Hình tròn</button>
+                    <button type="button" class="draw-tool-btn" data-tool="eraser">Tẩy theo nét</button>
+                </div>
+                <div class="draw-tool-group" title="Màu mực">
+                    <button type="button" class="draw-color-swatch active" data-color="#38bdf8" style="background:#38bdf8" title="Xanh dương"></button>
+                    <button type="button" class="draw-color-swatch" data-color="#f8fafc" style="background:#f8fafc" title="Trắng"></button>
+                    <button type="button" class="draw-color-swatch" data-color="#facc15" style="background:#facc15" title="Vàng"></button>
+                    <button type="button" class="draw-color-swatch" data-color="#4ade80" style="background:#4ade80" title="Xanh lá"></button>
+                    <button type="button" class="draw-color-swatch" data-color="#fb7185" style="background:#fb7185" title="Đỏ hồng"></button>
+                    <button type="button" class="draw-color-swatch" data-color="#c084fc" style="background:#c084fc" title="Tím"></button>
+                </div>
+                <div class="draw-tool-group" title="Độ dày nét">
+                    <button type="button" class="draw-width-btn" data-width="2">Mảnh</button>
+                    <button type="button" class="draw-width-btn active" data-width="3">Vừa</button>
+                    <button type="button" class="draw-width-btn" data-width="6">Đậm</button>
+                </div>
+                <div class="draw-tool-group">
+                    <button type="button" id="btn-draw-grid" class="btn-secondary btn-xs" title="Đổi nền bảng vẽ">Nền chấm</button>
+                    <button type="button" id="btn-draw-undo" class="btn-secondary btn-xs" title="Hoàn tác (Ctrl+Z)">Hoàn tác</button>
+                    <button type="button" id="btn-draw-redo" class="btn-secondary btn-xs" title="Làm lại (Ctrl+Y)">Làm lại</button>
+                    <button type="button" id="btn-draw-clear" class="btn-secondary btn-xs" title="Xóa toàn bộ nét">Xóa hết</button>
+                </div>
+            </div>
+            <div class="draw-canvas-wrap">
+                <canvas id="draw-canvas"></canvas>
+            </div>
+            <div class="modal-actions draw-footer">
+                <button type="button" id="btn-draw-ai" class="btn-secondary">✨ AI Nhận diện bản vẽ</button>
+                <div class="draw-footer-right">
+                    <button type="button" id="btn-cancel-draw" class="btn-secondary">Hủy</button>
+                    <button type="button" id="btn-save-draw" class="btn-accent">Chèn vào ghi chú</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Minimal Toast Notification -->
     <div id="toast" class="toast hidden"></div>
 
+    <script src="editor_zoom.js?v=3.0.0"></script>
+    <script src="editor_draw.js?v=3.0.0"></script>
     <script src="editor.js?v=3.0.0"></script>
 </body>
 </html>

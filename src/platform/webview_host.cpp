@@ -258,6 +258,23 @@ bool WebViewHost::Initialize(HWND hwnd, const std::wstring& base_dir, const std:
                         EventRegistrationToken token;
                         auto msgHandler = new WebMessageReceivedHandler(
                             [this](ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                // Origin-Scoped IPC Trust (hoc tu Notion ipcTrust.ts):
+                                // Chi cho phep khung noi bo https://notelocal.app/ gui thong diep IPC toi C++ Host.
+                                LPWSTR sourceRaw = nullptr;
+                                args->get_Source(&sourceRaw);
+                                bool trustedOrigin = false;
+                                if (sourceRaw) {
+                                    std::wstring src(sourceRaw);
+                                    for (auto& ch : src) ch = static_cast<wchar_t>(towlower(ch));
+                                    if (src.rfind(L"https://notelocal.app/", 0) == 0) {
+                                        trustedOrigin = true;
+                                    }
+                                    CoTaskMemFree(sourceRaw);
+                                }
+                                if (!trustedOrigin) {
+                                    return S_OK;
+                                }
+
                                 LPWSTR messageRaw = nullptr;
                                 args->TryGetWebMessageAsString(&messageRaw);
                                 if (messageRaw) {
@@ -289,6 +306,7 @@ bool WebViewHost::Initialize(HWND hwnd, const std::wstring& base_dir, const std:
                             settings->put_AreDefaultContextMenusEnabled(FALSE);
                             settings->put_IsStatusBarEnabled(FALSE);
                             settings->put_AreDevToolsEnabled(TRUE);
+                            settings->put_IsZoomControlEnabled(FALSE);
                             settings->Release();
                         }
 
