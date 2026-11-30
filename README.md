@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/michaeltran8386/note-app/releases/latest"><img src="https://img.shields.io/badge/Version-v3.0.0-blueviolet?style=flat-square" alt="Version"></a>
+  <a href="https://github.com/michaeltran8386/note-app/releases/latest"><img src="https://img.shields.io/badge/Version-v3.1.0-blueviolet?style=flat-square" alt="Version"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2011%20%7C%2010-0078d4?style=flat-square&logo=windows" alt="Platform">
   <img src="https://img.shields.io/badge/Memory-%3C%2060MB%20RAM-success?style=flat-square" alt="Memory">
   <img src="https://img.shields.io/badge/Storage-100%25%20Local%20Markdown-orange?style=flat-square" alt="Storage">
@@ -126,7 +126,15 @@
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Tab</kbd> | Toàn ứng dụng | Chuyển lùi về Tab trước |
 | <kbd>Ctrl</kbd> + <kbd>/</kbd> | Toàn ứng dụng | Mở hộp tìm kiếm nhanh Tab |
 | <kbd>Ctrl</kbd> + <kbd>J</kbd> | Soạn thảo | Mở thanh Trợ lý AI (Prompt Bar) |
-| <kbd>/</kbd> | Đầu dòng | Mở danh mục lệnh Slash Menu |
+| <kbd>Ctrl</kbd> + <kbd>L</kbd> | Toàn ứng dụng | Chuyển nhanh chế độ Sáng / Tối (Light / Dark Mode) |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd> / <kbd>Ctrl</kbd> + <kbd>H</kbd> | Soạn thảo | Tìm kiếm & Thay thế văn bản trong ghi chú |
+| <kbd>Ctrl</kbd> + <kbd>E</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd> | Soạn thảo | Định dạng `inline code` / Chèn liên kết nhanh |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> | Soạn thảo | Di chuyển khối văn bản lên hoặc xuống bằng bàn phím |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd> | Soạn thảo | Dán văn bản thuần (loại bỏ định dạng HTML) |
+| <kbd>Ctrl</kbd> + <kbd>D</kbd> | Soạn thảo | Nhân bản khối hiện tại |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> | Toàn ứng dụng | Khôi phục tab ghi chú vừa xóa từ thùng rác |
+| <kbd>/</kbd> | Đầu dòng | Mở danh mục lệnh Slash Menu (bao gồm Toggle, Code, Bảng vẽ...) |
+| <kbd>>></kbd> | Đầu dòng | Tạo nhanh mục thu gọn (Toggle Block) |
 | <kbd>[]</kbd> | Đầu dòng | Tạo ô việc cần làm (To-Do Checkbox) |
 | <kbd>-</kbd> hoặc <kbd>*</kbd> | Đầu dòng | Tạo danh sách gạch đầu dòng (Bullets) |
 | <kbd>1.</kbd> | Đầu dòng | Tạo danh sách đánh số thứ tự |
